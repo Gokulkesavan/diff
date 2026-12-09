@@ -73,13 +73,11 @@ body{
 button,select,input,textarea{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
-/* Custom sleek scrollbars */
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{background:var(--line);border-radius:99px;border:2px solid transparent;background-clip:content-box}
 ::-webkit-scrollbar-thumb:hover{background:var(--muted);border:2px solid transparent;background-clip:content-box}
 
-/* Top Header */
 header.top{
   display:flex;align-items:center;gap:12px;
   padding:14px 24px 10px;flex-wrap:wrap;
@@ -94,7 +92,6 @@ h1::before{
 }
 header .note{margin:0;color:var(--muted);font-size:12.5px}
 
-/* Control Bar */
 .bar{
   display:flex;gap:12px 20px;align-items:center;justify-content:space-between;flex-wrap:wrap;
   padding:10px 24px;
@@ -123,7 +120,6 @@ header .note{margin:0;color:var(--muted);font-size:12.5px}
 }
 .actions{display:flex;gap:8px;align-items:center}
 
-/* Buttons & Selects */
 .btn{
   padding:6px 13px;border:1px solid var(--line);background:var(--panel);
   border-radius:8px;cursor:pointer;font-size:12.5px;font-weight:500;
@@ -151,7 +147,6 @@ select:hover:not(:disabled){border-color:var(--muted)}
 
 main{flex:1;min-height:0;display:flex;flex-direction:column}
 
-/* Input Panes */
 #inputs{
   flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;
   gap:18px;padding:18px 24px 24px;
@@ -194,7 +189,6 @@ main{flex:1;min-height:0;display:flex;flex-direction:column}
   background:var(--accent-soft);
 }
 
-/* Result Toolbar */
 #result{flex:1;min-height:0;display:flex;flex-direction:column}
 .rbar{
   display:flex;gap:10px 16px;align-items:center;flex-wrap:wrap;
@@ -202,7 +196,6 @@ main{flex:1;min-height:0;display:flex;flex-direction:column}
 }
 .rbar > label{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted);font-weight:500}
 
-/* Segmented Control */
 .seg{
   display:inline-flex;background:var(--surface);padding:3px;
   border-radius:9px;border:1px solid var(--line);
@@ -237,7 +230,6 @@ main{flex:1;min-height:0;display:flex;flex-direction:column}
 }
 .rbar .sp{margin-left:auto;display:flex;gap:8px;align-items:center}
 
-/* Side-by-Side Column Headers */
 #sbshead{
   display:grid;grid-template-columns:1fr 1fr;
   border-bottom:1px solid var(--line);background:var(--gutter);
@@ -253,7 +245,6 @@ main{flex:1;min-height:0;display:flex;flex-direction:column}
 #sbshead div+div::before{background:#10b981}
 #sbshead span{font-weight:400;color:var(--muted);margin-left:4px;font-variant-numeric:tabular-nums}
 
-/* Diff Viewport */
 #host{flex:1;min-height:0;display:grid;grid-template-rows:minmax(0,1fr);background:var(--panel)}
 #host.c2{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 #host.c1{grid-template-columns:minmax(0,1fr)}
@@ -264,7 +255,6 @@ main{flex:1;min-height:0;display:flex;flex-direction:column}
 .sizer{position:relative;min-width:100%}
 .win{position:absolute;top:0;left:0;min-width:100%}
 
-/* Diff Rows (20px height preserved for virtual list) */
 .r{display:flex;height:20px;font:12.5px/20px var(--mono);white-space:pre;tab-size:4}
 .r .ln{
   flex:none;position:sticky;left:0;z-index:1;width:54px;padding-right:12px;
@@ -292,7 +282,6 @@ mark{background:var(--del-strong);color:inherit;border-radius:3px;padding:1px 0}
 .r.hdr,.r.sep{color:var(--muted)}
 .r.hdr .tx,.r.sep .tx{font-weight:600}
 
-/* Empty & Error States */
 .empty{display:grid;place-content:center;text-align:center;gap:6px;padding:48px;color:var(--muted);font-size:13px}
 .empty strong{color:var(--ink);font-size:15px;font-weight:600;letter-spacing:-.01em}
 .probe{position:absolute;visibility:hidden;white-space:pre;font:12.5px var(--mono)}
@@ -395,8 +384,7 @@ mark{background:var(--del-strong);color:inherit;border-radius:3px;padding:1px 0}
 
 function splitLines(t){
   if(!t) return [];
-  var a=t.split('
-');
+  var a=t.split('\n');
   if(a[a.length-1]==='') a.pop();
   for(var i=0;i<a.length;i++){
     var s=a[i];
@@ -518,9 +506,9 @@ function diffSeq(xv,yv,minimal){
 function makeKey(o){
   if(!(o.ignoreCase||o.ignoreAllSpace||o.ignoreSpaceChange||o.ignoreTrailing)) return function(s){return s;};
   return function(s){
-    if(o.ignoreAllSpace) s=s.replace(/[ 	]+/g,'');
-    else if(o.ignoreSpaceChange) s=s.replace(/[ 	]+/g,' ').replace(/ $/,'');
-    else if(o.ignoreTrailing) s=s.replace(/[ 	]+$/,'');
+    if(o.ignoreAllSpace) s=s.replace(/[ \t\v\f]+/g,'');
+    else if(o.ignoreSpaceChange) s=s.replace(/[ \t\v\f]+/g,' ').replace(/ $/,'');
+    else if(o.ignoreTrailing) s=s.replace(/[ \t\v\f]+$/,'');
     if(o.ignoreCase) s=s.toLowerCase();
     return s;
   };
@@ -606,8 +594,7 @@ const $=s=>document.querySelector(s);
 const ROW=20, BUF=12;
 const coreSrc=document.getElementById('core').textContent;
 const core=new Function(coreSrc+';return{splitLines:splitLines,diffSeq:diffSeq,diffLines:diffLines};')();
-const glue='
-self.onmessage=function(e){var d=e.data,t=performance.now();var r=diffLines(d.a,d.b,d.opts);r.ms=performance.now()-t;self.postMessage(r,[r.hunks.buffer]);};';
+const glue='\nself.onmessage=function(e){var d=e.data,t=performance.now();var r=diffLines(d.a,d.b,d.opts);r.ms=performance.now()-t;self.postMessage(r,[r.hunks.buffer]);};';
 let workerURL=null;
 try{ workerURL=URL.createObjectURL(new Blob([coreSrc,glue],{type:'text/javascript'})); }catch(e){}
 
@@ -623,8 +610,7 @@ const ta=$('#ta'), tb=$('#tb');
 function countLines(t){
   if(!t) return 0;
   let n=0,p=-1;
-  while((p=t.indexOf('
-',p+1))!==-1) n++;
+  while((p=t.indexOf('\n',p+1))!==-1) n++;
   return t.charCodeAt(t.length-1)===10?n:n+1;
 }
 function fmtSize(b){
@@ -725,8 +711,8 @@ function maxCols(lines,get){
   for(let i=0;i<lines.length;i++){
     const s=get?get(lines[i]):lines[i];
     let l=s.length;
-    if(l>mx||s.indexOf('	')>=0){
-      if(s.indexOf('	')>=0) l+=3*(s.split('	').length-1);
+    if(l>mx||s.indexOf('\t')>=0){
+      if(s.indexOf('\t')>=0) l+=3*(s.split('\t').length-1);
       if(l>mx) mx=l;
     }
   }
@@ -897,9 +883,7 @@ function buildNormal(){
 const ctxVal=()=>{const v=$('#ctx').value;return v==='all'?Infinity:+v;};
 function diffText(){
   const u=S.view==='nrm'?buildNormal():buildUnified(ctxVal());
-  return u.lines.map(l=>l.t).join('
-')+'
-';
+  return u.lines.map(l=>l.t).join('\n')+'\n';
 }
 
 /* ---------- rendering ---------- */
