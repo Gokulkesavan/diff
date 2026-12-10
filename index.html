@@ -745,7 +745,7 @@ function mount(sides,count){
       let h=ROW; for(const list of lists) if(list[i]) h=Math.max(h,list[i].getBoundingClientRect().height);
       for(const list of lists) if(list[i]) list[i].style.height=Math.ceil(h)+'px';
     }
-    panes.forEach(p=>{p.sizer.style.height=p.win.getBoundingClientRect().height+'px';p.vp.addEventListener('scroll',()=>{for(const q of panes){if(q!==p){q.vp.scrollTop=p.vp.scrollTop;q.vp.scrollLeft=p.vp.scrollLeft;}}},{passive:true});});
+    panes.forEach(p=>{p.sizer.style.height=p.win.getBoundingClientRect().height+'px';p.vp.addEventListener('scroll',()=>{for(const q of panes){if(q!==p){q.vp.scrollTop=p.vp.scrollTop;q.vp.scrollLeft=p.vp.scrollLeft;}}trackCur();},{passive:true});});
     V={panes,master,paint:()=>{},count}; return;
   }
   let lf=-1,ll=-1;
@@ -772,7 +772,7 @@ function mount(sides,count){
   V={panes,master,paint,count};
   paint(true);
 }
-window.addEventListener('resize',()=>{ if(V) V.paint(true); });
+window.addEventListener('resize',()=>{ if(!V) return; if(S.wrap) renderView(); else V.paint(true); });
 $('#host').addEventListener('click',e=>{
   const f=e.target.closest('.fold'); if(!f||!V) return;
   const st=V.master.scrollTop;
