@@ -686,9 +686,17 @@ function xmlLines(source){
     const counts=new Map();let textNo=0,hasValue=false;
     for(const n of Array.from(el.childNodes||[])){
       if(n.nodeType===1){const i=counts.get(n.nodeName)||0;counts.set(n.nodeName,i+1);walk(n,path+'/'+n.nodeName+'['+i+']');hasValue=true;}
-      else if(n.nodeType===3||n.nodeType===4){
-        const s=(n.nodeValue||'').replace(/\r\n?/g,'\n').trim();
-        if(s){s.split('\n').forEach(line=>out.push(path+'/text()['+(textNo++)+'] = '+JSON.stringify(line.trim())));hasValue=true;}
+      else if(n.nodeType===4){
+        const lines=(n.nodeValue||'').replace(/\r\n?/g,'\n').split('\n');
+        while(lines.length&&!lines[0].trim())lines.shift();
+        while(lines.length&&!lines[lines.length-1].trim())lines.pop();
+        const nonblank=lines.filter(x=>x.trim());
+        const indent=nonblank.length?Math.min(...nonblank.map(x=>(x.match(/^ */)||[''])[0].length)):0;
+        lines.forEach(line=>out.push(path+'/cdata()['+(textNo++)+'] = '+JSON.stringify(line.slice(indent))));
+        if(lines.length)hasValue=true;
+      }else if(n.nodeType===3){
+        const value=n.nodeValue||'';
+        if(value.trim()){out.push(path+'/text()['+(textNo++)+'] = '+JSON.stringify(value));hasValue=true;}
       }else if(n.nodeType===8)out.push(path+'/comment()['+(textNo++)+'] = '+JSON.stringify((n.nodeValue||'').trim()));
     }
     if(!attrs.length&&!hasValue)out.push(path+' = <empty/>');
@@ -795,6 +803,7 @@ async function run(){
   const format=selected==='auto'?detectFormat(a,b):selected;
   setBusy(true);
   try{
+    S.format=format;
     const left=structuredLines(a,format),right=structuredLines(b,format);
     const res=await runDiff(left.join('\n'),right.join('\n'),opts);
     S.A=left; S.B=right;
@@ -1024,8 +1033,8 @@ function renderView(keepFolds){
   const res=S.res, host=$('#host');
   $('#ctx').disabled=S.view==='nrm';
   $('#sbshead').hidden=S.view!=='sbs';
-  $('#hA').textContent=fmtN(S.A.length)+' lines';
-  $('#hB').textContent=fmtN(S.B.length)+' lines';
+  $('#hA').textContent=fmtN(S.A.length)+' entries · '+String(S.format||'text').toUpperCase();
+  $('#hB').textContent=fmtN(S.B.length)+' entries · '+String(S.format||'text').toUpperCase();
   const nh=res.hunks.length/4;
   $('#stats').innerHTML='<b>'+fmtN(nh)+'</b> '+(nh===1?'change':'changes')+', <span class="p">+'+fmtN(res.add)+'</span> <span class="m">&minus;'+fmtN(res.del)+'</span>, '+Math.round(S.ms)+' ms';
   ['prev','next','copy','dl'].forEach(id=>$('#'+id).disabled=nh===0);
