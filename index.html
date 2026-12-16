@@ -663,10 +663,10 @@ function detectFormat(a,b){
   const v=[a.trim(),b.trim()].filter(Boolean);
   if(v.length&&v.every(s=>s.startsWith('<')&&/<[A-Za-z_!?]/.test(s)))return 'xml';
   if(v.length&&v.every(s=>/^[{[]/.test(s))){try{v.forEach(s=>JSON.parse(s));return 'json';}catch(e){}}
-  if(v.length&&v.every(s=>/^(?:---\\s*$|[\\w'"-][^\\n]*:\\s*(?:[^:]|$)|-\\s+[^\\n]+)/m.test(s)))return 'yaml';
+  if(v.length&&v.every(s=>/^(?:---\s*$|[\w'"-][^\n]*:\s*(?:[^:]|$)|-\s+[^\n]+)/m.test(s)))return 'yaml';
   return 'text';
 }
-function pointerPart(s){return String(s).replace(/~/g,'~0').replace(/\\//g,'~1');}
+function pointerPart(s){return String(s).replace(/~/g,'~0').replace(/\//g,'~1');}
 function flattenValue(value){
   const out=[];
   function walk(v,p){
@@ -674,377 +674,10 @@ function flattenValue(value){
     if(v&&typeof v==='object'){const keys=Object.keys(v).sort();if(!keys.length){out.push(p+' = {}');return;}keys.forEach(k=>walk(v[k],p+'/'+pointerPart(k)));return;}
     out.push(p+' = '+JSON.stringify(v));
   }
-  walk(value,'
-  return {ignoreCase:$('#oI').checked,ignoreSpaceChange:$('#oB').checked,
-          ignoreAllSpace:$('#oW').checked,ignoreTrailing:$('#oZ').checked,minimal:$('#oD').checked};
-}
-function runDiff(a,b,opts){
-  return new Promise((resolve,reject)=>{
-    const local=()=>setTimeout(()=>{try{const t=performance.now();const r=core.diffLines(a,b,opts);r.ms=performance.now()-t;resolve(r);}catch(e){reject(e);}},30);
-    if(!workerURL) return local();
-    let w;
-    try{ w=new Worker(workerURL); }catch(e){ return local(); }
-    cancelFn=()=>{w.terminate();reject(new Error('cancelled'));};
-    w.onmessage=e=>{w.terminate();resolve(e.data);};
-    w.onerror=()=>{w.terminate();local();};
-    w.postMessage({a,b,opts});
-  });
-}
-function setBusy(on){
-  $('#go').disabled=on; $('#cancel').hidden=!on; $('#swap').disabled=on;
-  $('#status').textContent=on?'Comparing…':'';
-}
-function showErr(msg){ const e=$('#err'); e.hidden=!msg; e.textContent=msg||''; }
-
-async function run(){
-  showErr('');
-  const a=ta.value,b=tb.value,opts=readOpts();
-  const selected=$('#formatMode').value;
-  const format=selected==='auto'?detectFormat(a,b):selected;
-  setBusy(true);
-  try{
-    const left=structuredLines(a,format),right=structuredLines(b,format);
-    const res=await runDiff(left.join('\\n'),right.join('\\n'),opts);
-    S.A=left; S.B=right;
-    S.res=res; S.expanded=new Set(); S.cur=-1; S.ms=res.ms;
-    $('#inputs').hidden=true; $('#result').hidden=false; $('#editBtn').hidden=false;
-    cw=measureChar();
-    renderView();
-    if(V&&S.hunkRows.length) goTo(0);
-  }catch(e){
-    if(e.message!=='cancelled') showErr('Comparison failed: '+e.message);
-  }finally{
-    cancelFn=null; setBusy(false);
-  }
-}
-$('#go').addEventListener('click',run);
-$('#cancel').addEventListener('click',()=>{ if(cancelFn) cancelFn(); });
-$('#editBtn').addEventListener('click',()=>{
-  $('#result').hidden=true; $('#inputs').hidden=false; $('#editBtn').hidden=true;
-});
-document.addEventListener('keydown',e=>{
-  if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();if(!$('#go').disabled)run();return;}
-  const tag=(e.target.tagName||'').toLowerCase();
-  if(tag==='textarea'||tag==='input'||tag==='select'||e.ctrlKey||e.metaKey||e.altKey) return;
-  if($('#result').hidden) return;
-  if(e.key==='n') jump(1); else if(e.key==='p') jump(-1);
-});
-
-/* ---------- helpers for layout ---------- */
-function measureChar(){
-  const s=document.createElement('span'); s.className='probe'; s.textContent='M'.repeat(100);
-  document.body.appendChild(s); const w=s.getBoundingClientRect().width/100; s.remove();
-  return w||7.5;
-}
-function maxCols(lines,get){
-  let mx=0;
-  for(let i=0;i<lines.length;i++){
-    const s=get?get(lines[i]):lines[i];
-    let l=s.length;
-    if(l>mx||s.indexOf('\t')>=0){
-      if(s.indexOf('\t')>=0) l+=3*(s.split('\t').length-1);
-      if(l>mx) mx=l;
-    }
-  }
-  return Math.min(mx,4000);
-}
-
-/* ---------- virtual list ---------- */
-function mount(sides,count){
-  const host=$('#host');
-  host.innerHTML=''; host.className='c'+sides.length+(S.wrap?' wrap':'');
-  const panes=sides.map((s,idx)=>{
-    const vp=document.createElement('div'); vp.className='vp'+(sides.length>1&&idx<sides.length-1?' nobar':'');
-    const sizer=document.createElement('div'); sizer.className='sizer';
-    sizer.style.height=(count*ROW+24)+'px'; sizer.style.width=s.width+'px';
-    const win=document.createElement('div'); win.className='win'; win.style.width=s.width+'px';
-    sizer.appendChild(win); vp.appendChild(sizer); host.appendChild(vp);
-    return {vp,win,s};
-  });
-  const master=panes[panes.length-1].vp;
-  if(S.wrap){
-    panes.forEach(p=>{p.sizer.style.height='auto';p.sizer.style.width='100%';p.win.style.position='relative';p.win.style.width='100%';p.win.style.transform='none';p.win.innerHTML=Array.from({length:count},(_,i)=>p.s.row(i)).join('');});
-    const lists=panes.map(p=>Array.from(p.win.children));
-    for(let i=0;i<count;i++){
-      let h=ROW; for(const list of lists) if(list[i]) h=Math.max(h,list[i].getBoundingClientRect().height);
-      for(const list of lists) if(list[i]) list[i].style.height=Math.ceil(h)+'px';
-    }
-    panes.forEach(p=>{p.sizer.style.height=p.win.getBoundingClientRect().height+'px';p.vp.addEventListener('scroll',()=>{for(const q of panes){if(q!==p){q.vp.scrollTop=p.vp.scrollTop;q.vp.scrollLeft=p.vp.scrollLeft;}}trackCur();},{passive:true});});
-    V={panes,master,paint:()=>{},count}; return;
-  }
-  let lf=-1,ll=-1;
-  function paint(force){
-    const top=master.scrollTop,h=master.clientHeight;
-    const first=Math.max(0,Math.floor(top/ROW)-BUF), last=Math.min(count,Math.ceil((top+h)/ROW)+BUF);
-    if(!force&&first===lf&&last===ll) return;
-    lf=first;ll=last;
-    for(const p of panes){
-      let html='';
-      for(let i=first;i<last;i++) html+=p.s.row(i);
-      p.win.innerHTML=html;
-      p.win.style.transform='translateY('+(first*ROW)+'px)';
-    }
-  }
-  panes.forEach(p=>p.vp.addEventListener('scroll',()=>{
-    for(const q of panes){
-      if(q===p) continue;
-      if(q.vp.scrollTop!==p.vp.scrollTop) q.vp.scrollTop=p.vp.scrollTop;
-      if(q.vp.scrollLeft!==p.vp.scrollLeft) q.vp.scrollLeft=p.vp.scrollLeft;
-    }
-    paint(false); trackCur();
-  },{passive:true}));
-  V={panes,master,paint,count};
-  paint(true);
-}
-window.addEventListener('resize',()=>{ if(!V) return; if(S.wrap) renderView(); else V.paint(true); });
-$('#host').addEventListener('click',e=>{
-  const f=e.target.closest('.fold'); if(!f||!V) return;
-  const st=V.master.scrollTop;
-  S.expanded.add(+f.dataset.id);
-  renderView(true);
-  V.master.scrollTop=st;
-});
-
-/* ---------- side-by-side model ---------- */
-function buildSbs(ctx){
-  const H=S.res.hunks,nA=S.A.length,nB=S.B.length;
-  const rows=[],hr=[]; let i=0,j=0;
-  const eq=(len,first,last)=>{
-    if(len<=0) return;
-    const head=first?0:ctx, tail=last?0:ctx, hidden=len-head-tail, k0=len-tail;
-    if(ctx===Infinity||hidden<2||S.expanded.has(i)){
-      for(let k=0;k<len;k++) rows.push({k:0,a:i+k,b:j+k});
-    }else{
-      for(let k=0;k<head;k++) rows.push({k:0,a:i+k,b:j+k});
-      rows.push({k:4,n:hidden,id:i});
-      for(let k=k0;k<len;k++) rows.push({k:0,a:i+k,b:j+k});
-    }
-  };
-  for(let h=0;h<=H.length;h+=4){
-    const end=h===H.length, as=end?nA:H[h];
-    eq(as-i,h===0,end);
-    if(end) break;
-    const al=H[h+1],bs=H[h+2],bl=H[h+3],mx=Math.max(al,bl);
-    hr.push(rows.length);
-    for(let k=0;k<mx;k++){
-      rows.push({k:(k<al&&k<bl)?1:(k<al?2:3), a:k<al?as+k:-1, b:k<bl?bs+k:-1});
-    }
-    i=as+al; j=bs+bl;
-  }
-  S.rows=rows; S.hunkRows=hr; S.intra=new Map();
-}
-
-const tokRe=/\w+|\s+|[^\w\s]/g;
-function intra(a,b){
-  if(a.length>2000||b.length>2000) return null;
-  const ta_=a.match(tokRe)||[], tb_=b.match(tokRe)||[];
-  if(ta_.length>600||tb_.length>600) return null;
-  const mp=new Map(); const id=t=>{let v=mp.get(t);if(v===undefined){v=mp.size;mp.set(t,v);}return v;};
-  const r=core.diffSeq(Int32Array.from(ta_,id),Int32Array.from(tb_,id),true);
-  let same=0,tot=0;
-  for(let i=0;i<ta_.length;i++){tot+=ta_[i].length;if(!r.chX[i])same+=ta_[i].length;}
-  if(tot>0&&same/tot<0.3) return null; /* lines too different: whole-line colour reads better */
-  const mark=(toks,ch)=>{
-    let out='',open=false;
-    for(let i=0;i<toks.length;i++){
-      if(ch[i]&&!open){out+='<mark>';open=true;}
-      else if(!ch[i]&&open){out+='</mark>';open=false;}
-      out+=esc(toks[i]);
-    }
-    return open?out+'</mark>':out;
-  };
-  return [mark(ta_,r.chX),mark(tb_,r.chY)];
-}
-function sbsRow(side,i){
-  const r=S.rows[i];
-  if(r.k===4) return '<div class="r fold" data-id="'+r.id+'"><span class="fx">'+fmtN(r.n)+' unchanged lines hidden. Click to show.</span></div>';
-  const idx=side===0?r.a:r.b;
-  if(idx<0) return '<div class="r blank"><span class="ln"></span><span class="tx"></span></div>';
-  const text=side===0?S.A[idx]:S.B[idx];
-  let cls='',html;
-  if(r.k===2||r.k===3) cls=r.k===2?'del':'add';
-  else if(r.k===1) cls=side===0?'del':'add';
-  if(r.k===1){
-    let c=S.intra.get(i);
-    if(c===undefined){c=intra(S.A[r.a],S.B[r.b]);S.intra.set(i,c);}
-    html=c?c[side]:esc(text);
-  }else html=esc(text);
-  return '<div class="r '+cls+'"><span class="ln">'+(idx+1)+'</span><span class="tx">'+html+'</span></div>';
-}
-
-/* ---------- unified / normal text ---------- */
-const rng=(s0,len)=>len===0?s0+',0':(len===1?''+(s0+1):(s0+1)+','+len);
-function buildUnified(ctx){
-  const H=S.res.hunks,A=S.A,B=S.B,nA=A.length,nh=H.length/4;
-  const out=[{c:'hdr',t:'--- original'},{c:'hdr',t:'+++ modified'}],starts=[];
-  let g=0;
-  while(g<nh){
-    let e=g;
-    while(e+1<nh){
-      const gap=H[(e+1)*4]-(H[e*4]+H[e*4+1]);
-      if(gap<=2*ctx) e++; else break;
-    }
-    const aS=Math.max(0,H[g*4]-ctx), bS=Math.max(0,H[g*4+2]-ctx);
-    const lastA=H[e*4]+H[e*4+1], lastB=H[e*4+2]+H[e*4+3];
-    const trail=Math.min(ctx,nA-lastA);
-    const aLen=lastA+trail-aS, bLen=lastB+trail-bS;
-    starts.push(out.length);
-    out.push({c:'hunk',t:'@@ -'+rng(aS,aLen)+' +'+rng(bS,bLen)+' @@'});
-    let ai=aS;
-    for(let h=g;h<=e;h++){
-      const as=H[h*4],al=H[h*4+1],bs=H[h*4+2],bl=H[h*4+3];
-      while(ai<as) out.push({c:'ctx',t:' '+A[ai++]});
-      for(let k=0;k<al;k++) out.push({c:'del',t:'-'+A[as+k]});
-      for(let k=0;k<bl;k++) out.push({c:'add',t:'+'+B[bs+k]});
-      ai=as+al;
-    }
-    for(let t=0;t<trail;t++) out.push({c:'ctx',t:' '+A[ai++]});
-    g=e+1;
-  }
-  return {lines:out,starts};
-}
-function buildNormal(){
-  const H=S.res.hunks,A=S.A,B=S.B,out=[],starts=[];
-  const r=(s0,len)=>len===1?''+(s0+1):(s0+1)+','+(s0+len);
-  for(let h=0;h<H.length;h+=4){
-    const as=H[h],al=H[h+1],bs=H[h+2],bl=H[h+3];
-    starts.push(out.length);
-    let head;
-    if(al===0) head=as+'a'+r(bs,bl);
-    else if(bl===0) head=r(as,al)+'d'+bs;
-    else head=r(as,al)+'c'+r(bs,bl);
-    out.push({c:'hunk',t:head});
-    for(let k=0;k<al;k++) out.push({c:'del',t:'< '+A[as+k]});
-    if(al>0&&bl>0) out.push({c:'sep',t:'---'});
-    for(let k=0;k<bl;k++) out.push({c:'add',t:'> '+B[bs+k]});
-  }
-  return {lines:out,starts};
-}
-const ctxVal=()=>{const v=$('#ctx').value;return v==='all'?Infinity:+v;};
-function diffText(){
-  const u=S.view==='nrm'?buildNormal():buildUnified(ctxVal());
-  return u.lines.map(l=>l.t).join('\n')+'\n';
-}
-
-/* ---------- rendering ---------- */
-function renderView(keepFolds){
-  if(!S.res) return;
-  const res=S.res, host=$('#host');
-  $('#ctx').disabled=S.view==='nrm';
-  $('#sbshead').hidden=S.view!=='sbs';
-  $('#hA').textContent=fmtN(S.A.length)+' lines';
-  $('#hB').textContent=fmtN(S.B.length)+' lines';
-  const nh=res.hunks.length/4;
-  $('#stats').innerHTML='<b>'+fmtN(nh)+'</b> '+(nh===1?'change':'changes')+', <span class="p">+'+fmtN(res.add)+'</span> <span class="m">&minus;'+fmtN(res.del)+'</span>, '+Math.round(S.ms)+' ms';
-  ['prev','next','copy','dl'].forEach(id=>$('#'+id).disabled=nh===0);
-  if(nh===0){
-    V=null; S.hunkRows=[];
-    host.className='c1';
-    host.innerHTML='<div class="empty"><strong>No differences</strong><span>The two inputs match'+(optsOn()?' with the selected options.':'.')+'</span></div>';
-    updateNav(); return;
-  }
-  const ctx=ctxVal();
-  if(S.view==='sbs'){
-    buildSbs(ctx);
-    const cols=Math.max(maxCols(S.A),maxCols(S.B));
-    const W=Math.ceil(56+10+cols*cw+28);
-    mount([{row:i=>sbsRow(0,i),width:W},{row:i=>sbsRow(1,i),width:W}],S.rows.length);
-  }else{
-    const u=S.view==='uni'?buildUnified(ctx):buildNormal();
-    S.uni=u; S.hunkRows=u.starts;
-    const L=u.lines, W=Math.ceil(10+maxCols(L,l=>l.t)*cw+28);
-    mount([{row:i=>{const l=L[i];return '<div class="r '+l.c+'"><span class="tx">'+esc(l.t)+'</span></div>';},width:W}],L.length);
-  }
-  S.cur=-1; S.pin=null; trackCur(); updateNav();
-}
-function optsOn(){const o=readOpts();return o.ignoreCase||o.ignoreSpaceChange||o.ignoreAllSpace||o.ignoreTrailing;}
-
-/* ---------- change navigation ---------- */
-function trackCur(){
-  const hr=S.hunkRows;
-  if(!V||!hr.length){updateNav();return;}
-  /* After a jump the page may be unable to scroll further (short result), so keep the jumped-to change current until the user scrolls elsewhere. */
-  if(S.pin!==null){
-    if(Math.abs(V.master.scrollTop-S.pinTop)<=1){ if(S.cur!==S.pin){S.cur=S.pin;updateNav();} return; }
-    S.pin=null;
-  }
-  const topRow=Math.floor(V.master.scrollTop/ROW)+2;
-  let lo=0,hi=hr.length-1,ans=-1;
-  while(lo<=hi){const mid=(lo+hi)>>1; if(hr[mid]<=topRow){ans=mid;lo=mid+1;}else hi=mid-1;}
-  if(ans!==S.cur){S.cur=ans;updateNav();}
-}
-function updateNav(){
-  const n=S.hunkRows.length;
-  $('#navlab').textContent=n===0?'':(S.cur<0?'Top of file':'Change '+fmtN(S.cur+1)+' of '+fmtN(n));
-}
-/* Scroll sideways so the first differing character of a change is on screen. */
-function revealCol(t){
-  if(!V||S.view!=='sbs') return;
-  const r=S.rows[S.hunkRows[t]];
-  let x=0;
-  if(r&&r.k===1){
-    const a=S.A[r.a],b=S.B[r.b],n=Math.min(a.length,b.length);
-    let c=0; while(c<n&&a.charCodeAt(c)===b.charCodeAt(c)) c++;
-    x=66+c*cw;
-  }
-  const w=V.master.clientWidth;
-  V.master.scrollLeft = x>w-160 ? Math.max(0,x-w/2) : 0;
-}
-function goTo(t){
-  V.master.scrollTop=Math.max(0,(S.hunkRows[t]-2)*ROW);
-  S.pin=t; S.pinTop=V.master.scrollTop; S.cur=t; updateNav();
-  revealCol(t);
-}
-function jump(dir){
-  const hr=S.hunkRows; if(!V||!hr.length) return;
-  let t;
-  if(dir>0) t=Math.min(hr.length-1,S.cur+1);
-  else{
-    if(S.cur<0) t=0;
-    else{ const st=V.master.scrollTop; t=((hr[S.cur]-2)*ROW<st-1)?S.cur:Math.max(0,S.cur-1); }
-  }
-  goTo(t);
-}
-$('#next').addEventListener('click',()=>jump(1));
-$('#prev').addEventListener('click',()=>jump(-1));
-
-/* ---------- toolbar ---------- */
-document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>{
-  S.view=b.dataset.view;
-  document.querySelectorAll('[data-view]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
-  renderView();
-}));
-$('#ctx').addEventListener('change',()=>{S.expanded=new Set();renderView();});
-$('#wrapLines').addEventListener('change',e=>{S.wrap=e.target.checked;renderView();});
-
-async function copyText(t){
-  try{ await navigator.clipboard.writeText(t); return true; }
-  catch(e){
-    const x=document.createElement('textarea'); x.value=t; x.style.position='fixed'; x.style.opacity='0';
-    document.body.appendChild(x); x.select(); let ok=false;
-    try{ok=document.execCommand('copy');}catch(_){}
-    x.remove(); return ok;
-  }
-}
-$('#copy').addEventListener('click',async()=>{
-  const b=$('#copy'); const ok=await copyText(diffText());
-  b.textContent=ok?'Copied':'Copy failed'; setTimeout(()=>b.textContent='Copy diff',1400);
-});
-$('#dl').addEventListener('click',()=>{
-  const blob=new Blob([diffText()],{type:'text/plain'});
-  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='changes.diff';
-  document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
-});
-
-updateMeta();
-})();
-</script>
-</body>
-</html>);return out;
+  walk(value,'$');return out;
 }
 function xmlLines(source){
-  const d=new DOMParser().parseFromString(source,'application/xml');
-  const errors=d.getElementsByTagName('parsererror');
+  const d=new DOMParser().parseFromString(source,'application/xml'),errors=d.getElementsByTagName('parsererror');
   if(errors.length)throw new Error('Invalid XML: '+errors[0].textContent.trim());
   const out=[];
   function walk(el,path){
@@ -1054,26 +687,25 @@ function xmlLines(source){
     for(const n of Array.from(el.childNodes||[])){
       if(n.nodeType===1){const i=counts.get(n.nodeName)||0;counts.set(n.nodeName,i+1);walk(n,path+'/'+n.nodeName+'['+i+']');hasValue=true;}
       else if(n.nodeType===3||n.nodeType===4){
-        const s=(n.nodeValue||'').replace(/\\r\\n?/g,'\\n').trim();
-        if(s){s.split('\\n').forEach(line=>out.push(path+'/text()['+(textNo++)+'] = '+JSON.stringify(line.trim())));hasValue=true;}
-      }else if(n.nodeType===8){out.push(path+'/comment()['+(textNo++)+'] = '+JSON.stringify((n.nodeValue||'').trim()));}
+        const s=(n.nodeValue||'').replace(/\r\n?/g,'\n').trim();
+        if(s){s.split('\n').forEach(line=>out.push(path+'/text()['+(textNo++)+'] = '+JSON.stringify(line.trim())));hasValue=true;}
+      }else if(n.nodeType===8)out.push(path+'/comment()['+(textNo++)+'] = '+JSON.stringify((n.nodeValue||'').trim()));
     }
     if(!attrs.length&&!hasValue)out.push(path+' = <empty/>');
   }
   if(!d.documentElement)throw new Error('XML document has no root element');
-  walk(d.documentElement,'/'+d.documentElement.nodeName+'[0]');
-  return out;
+  walk(d.documentElement,'/'+d.documentElement.nodeName+'[0]');return out;
 }
 function splitFlow(s){
   const a=[];let start=0,q='',depth=0;
-  for(let i=0;i<s.length;i++){const c=s[i];if(q){if(c===q&&s[i-1]!=='\\\\')q='';}
+  for(let i=0;i<s.length;i++){const c=s[i];if(q){if(c===q&&s[i-1]!=='\\')q='';}
     else if(c==='"'||c==="'")q=c;else if(c==='['||c==='{')depth++;else if(c===']'||c==='}')depth--;else if(c===','&&!depth){a.push(s.slice(start,i).trim());start=i+1;}}
   a.push(s.slice(start).trim());return a;
 }
 function yamlColon(s){
   let q='',depth=0;
-  for(let i=0;i<s.length;i++){const c=s[i];if(q){if(c===q&&s[i-1]!=='\\\\')q='';}
-    else if(c==='"'||c==="'")q=c;else if(c==='['||c==='{')depth++;else if(c===']'||c==='}')depth--;else if(c===':'&&!depth&&(i===s.length-1||/\\s/.test(s[i+1])))return i;}
+  for(let i=0;i<s.length;i++){const c=s[i];if(q){if(c===q&&s[i-1]!=='\\')q='';}
+    else if(c==='"'||c==="'")q=c;else if(c==='['||c==='{')depth++;else if(c===']'||c==='}')depth--;else if(c===':'&&!depth&&(i===s.length-1||/\s/.test(s[i+1])))return i;}
   return -1;
 }
 function yamlScalar(raw){
@@ -1081,20 +713,20 @@ function yamlScalar(raw){
   if(s[0]==='"'){try{return JSON.parse(s);}catch(e){throw new Error('Invalid YAML quoted string');}}
   if(s[0]==="'"){if(!s.endsWith("'"))throw new Error('Unterminated YAML string');return s.slice(1,-1).replace(/''/g,"'");}
   if(s==='null'||s==='~')return null;if(/^(true|false)$/i.test(s))return s.toLowerCase()==='true';
-  if(/^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(s))return Number(s);
+  if(/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(s))return Number(s);
   if(s[0]==='['&&s.endsWith(']'))return s.length===2?[]:splitFlow(s.slice(1,-1)).map(yamlScalar);
   if(s[0]==='{'&&s.endsWith('}')){const o={};if(s.length===2)return o;for(const p of splitFlow(s.slice(1,-1))){const c=yamlColon(p);if(c<0)throw new Error('Invalid YAML flow mapping');o[String(yamlScalar(p.slice(0,c)))]=yamlScalar(p.slice(c+1));}return o;}
-  if(/[&*!]/.test(s))throw new Error('YAML anchors, aliases and tags are not supported in this dependency-free mode');
+  if(/^[&*!]|^<<:/.test(s))throw new Error('YAML anchors, aliases and tags are not supported by the built-in parser');
   return s;
 }
 function parseYaml(source){
-  const raw=source.replace(/^\\uFEFF/,'').replace(/\\r\\n?/g,'\\n').split('\\n'), lines=[];
+  const raw=source.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').split('\n'),lines=[];
   raw.forEach((line,i)=>{
-    if(!line.trim()||/^\\s*(---|\\.\\.\\.)\\s*$/.test(line))return;
+    if(!line.trim()||/^\s*(---|\.\.\.)\s*$/.test(line))return;
     let q='',end=line.length;
-    for(let j=0;j<line.length;j++){const c=line[j];if(q){if(c===q&&line[j-1]!=='\\\\')q='';}else if(c==='"'||c==="'")q=c;else if(c==='#'&&(j===0||/\\s/.test(line[j-1]))){end=j;break;}}
-    const s=line.slice(0,end).replace(/\\s+$/,'');if(!s.trim())return;
-    const indent=s.match(/^ */)[0].length;if(s.slice(indent).includes('\\t'))throw new Error('Tabs are not valid YAML indentation (line '+(i+1)+')');
+    for(let j=0;j<line.length;j++){const c=line[j];if(q){if(c===q&&line[j-1]!=='\\')q='';}else if(c==='"'||c==="'")q=c;else if(c==='#'&&(j===0||/\s/.test(line[j-1]))){end=j;break;}}
+    const s=line.slice(0,end).replace(/\s+$/,'');if(!s.trim())return;
+    const indent=s.match(/^ */)[0].length;if(s.slice(indent).includes('\t'))throw new Error('Tabs are not valid YAML indentation (line '+(i+1)+')');
     lines.push({indent,text:s.slice(indent),line:i+1});
   });
   if(!lines.length)return null;
@@ -1111,13 +743,13 @@ function parseYaml(source){
         const obj={},key=String(yamlScalar(rest.slice(0,c))),v=rest.slice(c+1).trim();
         if(!v){if(pos<lines.length&&lines[pos].indent>indent){const r=block(pos,lines[pos].indent);obj[key]=r.value;pos=r.pos;}else obj[key]=null;}
         else obj[key]=yamlScalar(v);
-        if(pos<lines.length&&lines[pos].indent>indent){const r=block(pos,lines[pos].indent);if(!Array.isArray(r.value)&&r.value&&typeof r.value==='object')Object.assign(obj,r.value);else throw new Error('Invalid YAML sequence mapping continuation at line '+item.line);pos=r.pos;}
+        if(pos<lines.length&&lines[pos].indent>indent){const r=block(pos,lines[pos].indent);if(!Array.isArray(r.value)&&r.value&&typeof r.value==='object')Object.assign(obj,r.value);else throw new Error('Invalid sequence mapping continuation at line '+item.line);pos=r.pos;}
         value.push(obj);
       }else{
         const c=yamlColon(t);if(c<0)throw new Error('Expected key/value pair at line '+item.line);
         const key=String(yamlScalar(t.slice(0,c))),v=t.slice(c+1).trim();pos++;
         if(Object.prototype.hasOwnProperty.call(value,key))throw new Error('Duplicate YAML key '+key+' at line '+item.line);
-        if(v==='|'||v==='>'){const parts=[];while(pos<lines.length&&lines[pos].indent>indent){parts.push(lines[pos].text);pos++;}value[key]=v==='|'?parts.join('\\n'):parts.join(' ');}
+        if(v==='|'||v==='>'){const parts=[];while(pos<lines.length&&lines[pos].indent>indent){parts.push(lines[pos].text);pos++;}value[key]=v==='|'?parts.join('\n'):parts.join(' ');}
         else if(!v){if(pos<lines.length&&lines[pos].indent>indent){const r=block(pos,lines[pos].indent);value[key]=r.value;pos=r.pos;}else value[key]=null;}
         else value[key]=yamlScalar(v);
       }
@@ -1159,10 +791,13 @@ function showErr(msg){ const e=$('#err'); e.hidden=!msg; e.textContent=msg||''; 
 async function run(){
   showErr('');
   const a=ta.value,b=tb.value,opts=readOpts();
+  const selected=$('#formatMode').value;
+  const format=selected==='auto'?detectFormat(a,b):selected;
   setBusy(true);
   try{
-    const res=await runDiff(a,b,opts);
-    S.A=core.splitLines(a); S.B=core.splitLines(b);
+    const left=structuredLines(a,format),right=structuredLines(b,format);
+    const res=await runDiff(left.join('\n'),right.join('\n'),opts);
+    S.A=left; S.B=right;
     S.res=res; S.expanded=new Set(); S.cur=-1; S.ms=res.ms;
     $('#inputs').hidden=true; $('#result').hidden=false; $('#editBtn').hidden=false;
     cw=measureChar();
