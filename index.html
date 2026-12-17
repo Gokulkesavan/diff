@@ -971,7 +971,7 @@ function mount(sides,count){
     sizer.style.height=(count*ROW+24)+'px'; sizer.style.width=s.width+'px';
     const win=document.createElement('div'); win.className='win'; win.style.width=s.width+'px';
     sizer.appendChild(win); vp.appendChild(sizer); host.appendChild(vp);
-    return {vp,win,s};
+    return {vp,sizer,win,s};
   });
   const master=panes[panes.length-1].vp;
   if(S.wrap){
