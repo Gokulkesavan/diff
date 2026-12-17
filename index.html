@@ -770,12 +770,13 @@ function xmlLines(source){
     const preserve=ownSpace==='preserve'?true:(ownSpace==='default'?false:inheritedPreserve);
     const children=Array.from(el.childNodes||[]);
     const hasElement=children.some(n=>n.nodeType===1);
-    const hasSignificantText=children.some(n=>(n.nodeType===3||n.nodeType===4)&&(n.nodeValue||'').trim());
+    const hasCdata=children.some(n=>n.nodeType===4);
+    const hasSignificantText=children.some(n=>n.nodeType===3&&(n.nodeValue||'').trim());
     const elementCounts=new Map();
     let textNo=0,cdataNo=0,commentNo=0,piNo=0;
 
-    // Emit children in document order. Only indentation-only text between
-    // element children is formatting; CDATA is always literal character data.
+    // Emit children in document order. Ignore indentation-only text around
+    // element/CDATA content; CDATA itself is always literal character data.
     for(const n of children){
       if(n.nodeType===1){
         const i=elementCounts.get(n.nodeName)||0;elementCounts.set(n.nodeName,i+1);
@@ -784,7 +785,7 @@ function xmlLines(source){
         pushLines(path,'cdata()',cdataNo++,n.nodeValue);
       }else if(n.nodeType===3){
         const value=n.nodeValue||'';
-        if(hasElement&&!preserve&&!hasSignificantText&&!value.trim())continue;
+        if((hasElement||hasCdata)&&!preserve&&!hasSignificantText&&!value.trim())continue;
         pushLines(path,'text()',textNo++,value);
       }else if(n.nodeType===8){
         pushLines(path,'comment()',commentNo++,n.nodeValue);
