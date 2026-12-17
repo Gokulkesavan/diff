@@ -639,12 +639,28 @@ let metaTimer=0;
 function queueMeta(){ clearTimeout(metaTimer); metaTimer=setTimeout(updateMeta,150); }
 ta.addEventListener('input',queueMeta); tb.addEventListener('input',queueMeta);
 
+async function readFileText(file){
+  const bytes=new Uint8Array(await file.arrayBuffer());
+  let encoding='utf-8';
+  if(bytes.length>=2&&bytes[0]===0xff&&bytes[1]===0xfe)encoding='utf-16le';
+  else if(bytes.length>=2&&bytes[0]===0xfe&&bytes[1]===0xff)encoding='utf-16be';
+  else if(!(bytes.length>=3&&bytes[0]===0xef&&bytes[1]===0xbb&&bytes[2]===0xbf)){
+    const prefix=Array.from(bytes.subarray(0,512),b=>String.fromCharCode(b)).join('');
+    const declaration=prefix.match(/^\s*<\?xml\b[\s\S]*?\?>/i);
+    const match=declaration&&declaration[0].match(/\bencoding\s*=\s*(['"])([^'"]+)\1/i);
+    if(match)encoding=match[2];
+  }
+  try{return new TextDecoder(encoding).decode(bytes);}
+  catch(e){throw new Error('Cannot decode '+file.name+' using XML-declared encoding "'+encoding+'": '+e.message);}
+}
+
 const pick=$('#filePick'); let pickTarget=null;
 document.querySelectorAll('[data-open]').forEach(b=>b.addEventListener('click',()=>{pickTarget=$('#'+b.dataset.open);pick.value='';pick.click();}));
 document.querySelectorAll('[data-clear]').forEach(b=>b.addEventListener('click',()=>{$('#'+b.dataset.clear).value='';updateMeta();}));
 pick.addEventListener('change',async()=>{
   const f=pick.files[0]; if(!f||!pickTarget) return;
-  pickTarget.value=await f.text(); updateMeta();
+  try{pickTarget.value=await readFileText(f);updateMeta();showErr('');}
+  catch(e){showErr('File load failed: '+e.message);}
 });
 for(const [pane,area] of [['#paneA',ta],['#paneB',tb]]){
   const p=$(pane);
@@ -653,15 +669,21 @@ for(const [pane,area] of [['#paneA',ta],['#paneB',tb]]){
   p.addEventListener('drop',async e=>{
     e.preventDefault();p.classList.remove('drag');
     const f=e.dataTransfer.files&&e.dataTransfer.files[0];
-    if(f){area.value=await f.text();updateMeta();}
+    if(f){try{area.value=await readFileText(f);updateMeta();showErr('');}catch(err){showErr('File load failed: '+err.message);}}
   });
 }
 $('#swap').addEventListener('click',()=>{const t=ta.value;ta.value=tb.value;tb.value=t;updateMeta();});
 
 /* ---------- structured document comparison ---------- */
 function detectFormat(a,b){
-  const v=[a.trim(),b.trim()].filter(Boolean);
-  if(v.length&&v.every(s=>s.startsWith('<')&&/<[A-Za-z_!?]/.test(s)))return 'xml';
+  const v=[a,b].map(s=>String(s).replace(/^\uFEFF/,'').trim()).filter(Boolean);
+  const isXml=s=>{
+    const t=s.replace(/^<\?xml\b[\s\S]*?\?>\s*/i,'')
+             .replace(/^(?:<!--[\s\S]*?-->\s*)+/,'').trimStart();
+    return /^<\?xml\b/i.test(s)||/^<!DOCTYPE\b/i.test(t)||
+           /^<[A-Za-z_:][\w:.-]*(?=[\s\/>])/i.test(t);
+  };
+  if(v.length&&v.every(isXml))return 'xml';
   if(v.length&&v.every(s=>/^[{[]/.test(s))){try{v.forEach(s=>JSON.parse(s));return 'json';}catch(e){}}
   if(v.length&&v.every(s=>/^(?:---\s*$|[\w'"-][^\n]*:\s*(?:[^:]|$)|-\s+[^\n]+)/m.test(s)))return 'yaml';
   return 'text';
@@ -676,33 +698,121 @@ function flattenValue(value){
   }
   walk(value,'$');return out;
 }
+function stripExternalXmlDoctype(source){
+  let start=-1;
+  for(let i=0;i<source.length;){
+    if(source.startsWith('<!--',i)){
+      const end=source.indexOf('-->',i+4);if(end<0)break;i=end+3;continue;
+    }
+    if(source.startsWith('<![CDATA[',i)){
+      const end=source.indexOf(']]>',i+9);if(end<0)break;i=end+3;continue;
+    }
+    if(/^<!DOCTYPE\b/i.test(source.slice(i))){start=i;break;}
+    i++;
+  }
+  if(start<0)return {source,info:null};
+
+  let quote='',subsetDepth=0,subsetStart=-1,end=-1;
+  for(let i=start+9;i<source.length;i++){
+    if(source.startsWith('<!--',i)){
+      const close=source.indexOf('-->',i+4);
+      if(close<0)throw new Error('Unterminated comment in XML DOCTYPE');
+      i=close+2;continue;
+    }
+    if(source.startsWith('<?',i)){
+      const close=source.indexOf('?>',i+2);
+      if(close<0)throw new Error('Unterminated processing instruction in XML DOCTYPE');
+      i=close+1;continue;
+    }
+    const c=source[i];
+    if(quote){if(c===quote)quote='';continue;}
+    if(c==='"'||c==="'"){quote=c;continue;}
+    if(c==='['){if(subsetDepth===0)subsetStart=i;subsetDepth++;continue;}
+    if(c===']'){if(subsetDepth>0)subsetDepth--;continue;}
+    if(c==='>'&&subsetDepth===0){end=i;break;}
+  }
+  if(end<0)throw new Error('Unterminated XML DOCTYPE declaration');
+
+  const declaration=source.slice(start,end+1);
+  const subset=subsetStart>=0?declaration.slice(subsetStart,declaration.length-1):'';
+  const head=declaration.slice(0,subsetStart>=0?subsetStart:declaration.length-1);
+  const nameMatch=/^<!DOCTYPE\s+([^\s>\[]+)/i.exec(head);
+  if(!nameMatch)throw new Error('Could not read the XML DOCTYPE root name');
+  const publicMatch=/\bPUBLIC\s+(['"])(.*?)\1\s+(['"])(.*?)\3/i.exec(head);
+  const systemMatch=/\bSYSTEM\s+(['"])(.*?)\1/i.exec(head);
+  const info={name:nameMatch[1],publicId:publicMatch?publicMatch[2]:'',systemId:publicMatch?publicMatch[4]:(systemMatch?systemMatch[2]:'')};
+
+  // The diff is local and does not need external DTD validation. Keep any
+  // internal subset, but remove the external identifier to avoid network access.
+  const safeDeclaration='<!DOCTYPE '+nameMatch[1]+subset+'>';
+  return {source:source.slice(0,start)+safeDeclaration+source.slice(end+1),info};
+}
+
 function xmlLines(source){
-  const d=new DOMParser().parseFromString(source,'application/xml'),errors=d.getElementsByTagName('parsererror');
+  const sanitized=stripExternalXmlDoctype(String(source).replace(/^\uFEFF/,''));
+  const d=new DOMParser().parseFromString(sanitized.source,'application/xml');
+  const errors=Array.from(d.getElementsByTagName('parsererror'));
   if(errors.length)throw new Error('Invalid XML: '+errors[0].textContent.trim());
+  if(!d.documentElement)throw new Error('XML document has no root element');
+
   const out=[];
-  function walk(el,path){
+  const pushLines=(path,kind,index,value)=>{
+    const lines=String(value==null?'':value).replace(/\r\n?/g,'\n').split('\n');
+    lines.forEach((line,n)=>out.push(path+'/'+kind+'['+index+']/line['+n+'] = '+JSON.stringify(line)));
+  };
+
+  function walk(el,path,inheritedPreserve){
+    out.push(path+' = <'+el.nodeName+'>');
     const attrs=Array.from(el.attributes||[]).sort((a,b)=>a.name.localeCompare(b.name));
     attrs.forEach(a=>out.push(path+'/@'+a.name+' = '+JSON.stringify(a.value)));
-    const counts=new Map();let textNo=0,hasValue=false;
-    for(const n of Array.from(el.childNodes||[])){
-      if(n.nodeType===1){const i=counts.get(n.nodeName)||0;counts.set(n.nodeName,i+1);walk(n,path+'/'+n.nodeName+'['+i+']');hasValue=true;}
-      else if(n.nodeType===4){
-        const lines=(n.nodeValue||'').replace(/\r\n?/g,'\n').split('\n');
-        while(lines.length&&!lines[0].trim())lines.shift();
-        while(lines.length&&!lines[lines.length-1].trim())lines.pop();
-        const nonblank=lines.filter(x=>x.trim());
-        const indent=nonblank.length?Math.min(...nonblank.map(x=>(x.match(/^ */)||[''])[0].length)):0;
-        lines.forEach(line=>out.push(path+'/cdata()['+(textNo++)+'] = '+JSON.stringify(line.slice(indent))));
-        if(lines.length)hasValue=true;
+
+    const ownSpace=el.getAttributeNS('http://www.w3.org/XML/1998/namespace','space')||'';
+    const preserve=ownSpace==='preserve'?true:(ownSpace==='default'?false:inheritedPreserve);
+    const children=Array.from(el.childNodes||[]);
+    const hasElement=children.some(n=>n.nodeType===1);
+    const hasSignificantText=children.some(n=>(n.nodeType===3||n.nodeType===4)&&(n.nodeValue||'').trim());
+    const elementCounts=new Map();
+    let textNo=0,cdataNo=0,commentNo=0,piNo=0;
+
+    // Emit children in document order. Only indentation-only text between
+    // element children is formatting; CDATA is always literal character data.
+    for(const n of children){
+      if(n.nodeType===1){
+        const i=elementCounts.get(n.nodeName)||0;elementCounts.set(n.nodeName,i+1);
+        walk(n,path+'/'+n.nodeName+'['+i+']',preserve);
+      }else if(n.nodeType===4){
+        pushLines(path,'cdata()',cdataNo++,n.nodeValue);
       }else if(n.nodeType===3){
         const value=n.nodeValue||'';
-        if(value.trim()){out.push(path+'/text()['+(textNo++)+'] = '+JSON.stringify(value));hasValue=true;}
-      }else if(n.nodeType===8)out.push(path+'/comment()['+(textNo++)+'] = '+JSON.stringify((n.nodeValue||'').trim()));
+        if(hasElement&&!preserve&&!hasSignificantText&&!value.trim())continue;
+        pushLines(path,'text()',textNo++,value);
+      }else if(n.nodeType===8){
+        pushLines(path,'comment()',commentNo++,n.nodeValue);
+      }else if(n.nodeType===7){
+        out.push(path+'/processing-instruction('+n.target+')['+(piNo++)+'] = '+JSON.stringify(n.data||''));
+      }else if(n.nodeType===5){
+        out.push(path+'/entity-reference()['+(textNo++)+'] = '+n.nodeName);
+      }
     }
-    if(!attrs.length&&!hasValue)out.push(path+' = <empty/>');
+    out.push(path+' = </'+el.nodeName+'>');
   }
-  if(!d.documentElement)throw new Error('XML document has no root element');
-  walk(d.documentElement,'/'+d.documentElement.nodeName+'[0]');return out;
+
+  // Include prolog/epilog comments and processing instructions, the DOCTYPE,
+  // and the root element in their original document order.
+  let topCommentNo=0,topPiNo=0;
+  for(const n of Array.from(d.childNodes||[])){
+    if(n.nodeType===10){
+      if(sanitized.info)out.push('/!DOCTYPE = '+JSON.stringify(sanitized.info));
+      else out.push('/!DOCTYPE = '+JSON.stringify({name:n.name,publicId:n.publicId||'',systemId:n.systemId||''}));
+    }else if(n.nodeType===8){
+      pushLines('/document','comment()',topCommentNo++,n.nodeValue);
+    }else if(n.nodeType===7){
+      out.push('/document/processing-instruction('+n.target+')['+(topPiNo++)+'] = '+JSON.stringify(n.data||''));
+    }else if(n.nodeType===1){
+      walk(n,'/'+n.nodeName+'[0]',false);
+    }
+  }
+  return out;
 }
 function splitFlow(s){
   const a=[];let start=0,q='',depth=0;
@@ -792,7 +902,7 @@ function runDiff(a,b,opts){
 }
 function setBusy(on){
   $('#go').disabled=on; $('#cancel').hidden=!on; $('#swap').disabled=on;
-  $('#status').textContent=on?'Comparing…':'';
+  $('#status').textContent=on?'Comparing…':(S.format?'Format: '+S.format.toUpperCase():'');
 }
 function showErr(msg){ const e=$('#err'); e.hidden=!msg; e.textContent=msg||''; }
 
