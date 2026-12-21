@@ -283,6 +283,17 @@ mark{background:var(--del-strong);color:inherit;border-radius:3px;padding:1px 0}
 }
 .r.fold:hover{color:var(--accent);background:var(--accent-soft)}
 .r.fold .fx{position:sticky;left:16px;padding-right:16px}
+.r.xml .xml-tag{color:#4338ca;font-weight:600}
+.r.xml .xml-attr{color:#7c3aed}
+.r.xml .xml-value{color:#0f766e}
+.r.xml .xml-cdata{color:#a16207;font-weight:600}
+.r.xml .xml-comment{color:var(--muted);font-style:italic}
+@media (prefers-color-scheme:dark){
+  .r.xml .xml-tag{color:#a5b4fc}
+  .r.xml .xml-attr{color:#c4b5fd}
+  .r.xml .xml-value{color:#5eead4}
+  .r.xml .xml-cdata{color:#fbbf24}
+}
 .r.hunk{background:var(--hunk);color:var(--accent);font-weight:500}
 .r.hdr,.r.sep{color:var(--muted)}
 .r.hdr .tx,.r.sep .tx{font-weight:600}
@@ -740,81 +751,132 @@ function stripExternalXmlDoctype(source){
   if(!nameMatch)throw new Error('Could not read the XML DOCTYPE root name');
   const publicMatch=/\bPUBLIC\s+(['"])(.*?)\1\s+(['"])(.*?)\3/i.exec(head);
   const systemMatch=/\bSYSTEM\s+(['"])(.*?)\1/i.exec(head);
-  const info={name:nameMatch[1],publicId:publicMatch?publicMatch[2]:'',systemId:publicMatch?publicMatch[4]:(systemMatch?systemMatch[2]:'')};
+  const info={name:nameMatch[1],publicId:publicMatch?publicMatch[2]:'',systemId:publicMatch?publicMatch[4]:(systemMatch?systemMatch[2]:''),safeDeclaration:''};
 
   // The diff is local and does not need external DTD validation. Keep any
   // internal subset, but remove the external identifier to avoid network access.
   const safeDeclaration='<!DOCTYPE '+nameMatch[1]+subset+'>';
+  info.safeDeclaration=safeDeclaration;
   return {source:source.slice(0,start)+safeDeclaration+source.slice(end+1),info};
 }
 
 function xmlLines(source){
-  const sanitized=stripExternalXmlDoctype(String(source).replace(/^\uFEFF/,''));
+  const original=String(source).replace(/^\uFEFF/,'');
+  const sanitized=stripExternalXmlDoctype(original);
   const d=new DOMParser().parseFromString(sanitized.source,'application/xml');
   const errors=Array.from(d.getElementsByTagName('parsererror'));
   if(errors.length)throw new Error('Invalid XML: '+errors[0].textContent.trim());
   if(!d.documentElement)throw new Error('XML document has no root element');
 
+  // Render readable XML rather than synthetic XPath records. Attribute order
+  // is normalized because XML does not assign meaning to attribute order.
   const out=[];
-  const pushLines=(path,kind,index,value)=>{
-    const lines=String(value==null?'':value).replace(/\r\n?/g,'\n').split('\n');
-    lines.forEach((line,n)=>out.push(path+'/'+kind+'['+index+']/line['+n+'] = '+JSON.stringify(line)));
-  };
+  const indent=n=>'  '.repeat(n);
+  const escapeText=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const escapeAttr=s=>escapeText(s).replace(/"/g,'&quot;');
+  const attrsFor=el=>Array.from(el.attributes||[])
+    .sort((a,b)=>a.name<b.name?-1:(a.name>b.name?1:0))
+    .map(a=>' '+a.name+'="'+escapeAttr(a.value)+'"').join('');
 
-  function walk(el,path,inheritedPreserve){
-    out.push(path+' = <'+el.nodeName+'>');
-    const attrs=Array.from(el.attributes||[]).sort((a,b)=>a.name.localeCompare(b.name));
-    attrs.forEach(a=>out.push(path+'/@'+a.name+' = '+JSON.stringify(a.value)));
+  function inlineNode(n){
+    if(n.nodeType===1){
+      const open='<'+n.nodeName+attrsFor(n);
+      const children=Array.from(n.childNodes||[]);
+      if(!children.length)return open+'/>';
+      return open+'>'+children.map(inlineNode).join('')+'</'+n.nodeName+'>';
+    }
+    if(n.nodeType===3)return escapeText(n.nodeValue||'');
+    if(n.nodeType===4)return '<![CDATA['+(n.nodeValue||'')+']]>';
+    if(n.nodeType===8)return '<!--'+(n.nodeValue||'')+'-->';
+    if(n.nodeType===7)return '<?'+n.target+(n.data?' '+n.data:'')+'?>';
+    return '';
+  }
+
+  function emitComment(value,depth){
+    const lines=String(value||'').replace(/\r\n?/g,'\n').split('\n');
+    if(lines.length===1){out.push(indent(depth)+'<!--'+lines[0]+'-->');return;}
+    out.push(indent(depth)+'<!--'+lines[0]);
+    for(let i=1;i<lines.length-1;i++)out.push(lines[i]);
+    out.push(lines[lines.length-1]+'-->');
+  }
+  function emitCdata(value,depth){
+    out.push(indent(depth)+'<![CDATA[');
+    String(value||'').replace(/\r\n?/g,'\n').split('\n').forEach(line=>out.push(line));
+    out.push(indent(depth)+']]>');
+  }
+  function emitElement(el,depth,inheritedPreserve){
+    const tag=el.nodeName, pad=indent(depth);
+    const open='<'+tag+attrsFor(el), close='</'+tag+'>';
+    const children=Array.from(el.childNodes||[]);
+    if(!children.length){out.push(pad+open+'/>');return;}
 
     const ownSpace=el.getAttributeNS('http://www.w3.org/XML/1998/namespace','space')||'';
     const preserve=ownSpace==='preserve'?true:(ownSpace==='default'?false:inheritedPreserve);
-    const children=Array.from(el.childNodes||[]);
     const hasElement=children.some(n=>n.nodeType===1);
-    const hasCdata=children.some(n=>n.nodeType===4);
-    const hasSignificantText=children.some(n=>n.nodeType===3&&(n.nodeValue||'').trim());
-    const elementCounts=new Map();
-    let textNo=0,cdataNo=0,commentNo=0,piNo=0;
+    const elementOnly=hasElement&&!preserve&&children.every(n=>
+      n.nodeType===1||n.nodeType===8||n.nodeType===7||
+      (n.nodeType===3&&!(n.nodeValue||'').trim())
+    );
 
-    // Emit children in document order. Ignore indentation-only text around
-    // element/CDATA content; CDATA itself is always literal character data.
-    for(const n of children){
-      if(n.nodeType===1){
-        const i=elementCounts.get(n.nodeName)||0;elementCounts.set(n.nodeName,i+1);
-        walk(n,path+'/'+n.nodeName+'['+i+']',preserve);
-      }else if(n.nodeType===4){
-        pushLines(path,'cdata()',cdataNo++,n.nodeValue);
-      }else if(n.nodeType===3){
-        const value=n.nodeValue||'';
-        if((hasElement||hasCdata)&&!preserve&&!hasSignificantText&&!value.trim())continue;
-        pushLines(path,'text()',textNo++,value);
-      }else if(n.nodeType===8){
-        pushLines(path,'comment()',commentNo++,n.nodeValue);
-      }else if(n.nodeType===7){
-        out.push(path+'/processing-instruction('+n.target+')['+(piNo++)+'] = '+JSON.stringify(n.data||''));
-      }else if(n.nodeType===5){
-        out.push(path+'/entity-reference()['+(textNo++)+'] = '+n.nodeName);
+    if(elementOnly){
+      out.push(pad+open+'>');
+      for(const n of children){
+        if(n.nodeType===1)emitElement(n,depth+1,preserve);
+        else if(n.nodeType===8)emitComment(n.nodeValue,depth+1);
+        else if(n.nodeType===7)out.push(indent(depth+1)+'<?'+n.target+(n.data?' '+n.data:'')+'?>');
       }
+      out.push(pad+close);
+      return;
     }
-    out.push(path+' = </'+el.nodeName+'>');
+
+    const hasCdata=children.some(n=>n.nodeType===4);
+    const hasMultiline=children.some(n=>n.nodeType===3||n.nodeType===4
+      ?/[\r\n]/.test(n.nodeValue||''):false);
+    if(!hasCdata&&!hasMultiline){
+      out.push(pad+open+'>'+children.map(inlineNode).join('')+close);
+      return;
+    }
+
+    // Keep mixed or multiline character data intact. CDATA payload lines are
+    // displayed as supplied; no XPath or artificial line labels are added.
+    out.push(pad+open+'>');
+    for(const n of children){
+      if(n.nodeType===1)emitElement(n,depth+1,preserve);
+      else if(n.nodeType===3){
+        String(n.nodeValue||'').replace(/\r\n?/g,'\n').split('\n')
+          .forEach(line=>out.push(escapeText(line)));
+      }else if(n.nodeType===4)emitCdata(n.nodeValue,depth+1);
+      else if(n.nodeType===8)emitComment(n.nodeValue,depth+1);
+      else if(n.nodeType===7)out.push(indent(depth+1)+'<?'+n.target+(n.data?' '+n.data:'')+'?>');
+    }
+    out.push(pad+close);
   }
 
-  // Include prolog/epilog comments and processing instructions, the DOCTYPE,
-  // and the root element in their original document order.
-  let topCommentNo=0,topPiNo=0;
+  const declaration=original.match(/^\s*(<\?xml\b[\s\S]*?\?>)/i);
+  if(declaration)out.push(declaration[1].trim());
+
   for(const n of Array.from(d.childNodes||[])){
     if(n.nodeType===10){
-      if(sanitized.info)out.push('/!DOCTYPE = '+JSON.stringify(sanitized.info));
-      else out.push('/!DOCTYPE = '+JSON.stringify({name:n.name,publicId:n.publicId||'',systemId:n.systemId||''}));
-    }else if(n.nodeType===8){
-      pushLines('/document','comment()',topCommentNo++,n.nodeValue);
-    }else if(n.nodeType===7){
-      out.push('/document/processing-instruction('+n.target+')['+(topPiNo++)+'] = '+JSON.stringify(n.data||''));
-    }else if(n.nodeType===1){
-      walk(n,'/'+n.nodeName+'[0]',false);
-    }
+      const info=sanitized.info;
+      const name=info?info.name:n.name;
+      const publicId=info?info.publicId:(n.publicId||'');
+      const systemId=info?info.systemId:(n.systemId||'');
+      let value='<!DOCTYPE '+name;
+      if(publicId)value+=' PUBLIC "'+publicId+'" "'+systemId+'"';
+      else if(systemId)value+=' SYSTEM "'+systemId+'"';
+      if(info&&info.safeDeclaration){
+        const subset=info.safeDeclaration.match(/\[[\s\S]*\]>/);
+        if(subset)value+=' '+subset[0].slice(0,-1);
+      }
+      out.push(value+'>');
+    }else if(n.nodeType===8)emitComment(n.nodeValue,0);
+    else if(n.nodeType===7){
+      if(n.target.toLowerCase()!=='xml')out.push('<?'+n.target+(n.data?' '+n.data:'')+'?>');
+    }else if(n.nodeType===1)emitElement(n,0,false);
   }
   return out;
 }
+
 function splitFlow(s){
   const a=[];let start=0,q='',depth=0;
   for(let i=0;i<s.length;i++){const c=s[i];if(q){if(c===q&&s[i-1]!=='\\')q='';}
@@ -1067,12 +1129,21 @@ function intra(a,b){
   };
   return [mark(ta_,r.chX),mark(tb_,r.chY)];
 }
+function xmlSyntaxHtml(html){
+  return html
+    .replace(/(&lt;\/?)([A-Za-z_:][\w:.-]*)/g,'$1<span class="xml-tag">$2</span>')
+    .replace(/(^|\s)([A-Za-z_:][\w:.-]*)(?=\s*=\s*&quot;)/g,'$1<span class="xml-attr">$2</span>')
+    .replace(/=(&quot;.*?&quot;)/g,'=<span class="xml-value">$1</span>')
+    .replace(/(&lt;!\[CDATA\[|\]\]&gt;)/g,'<span class="xml-cdata">$1</span>')
+    .replace(/(&lt;!--.*?--&gt;)/g,'<span class="xml-comment">$1</span>');
+}
 function sbsRow(side,i){
   const r=S.rows[i];
   if(r.k===4) return '<div class="r fold" data-id="'+r.id+'"><span class="fx">'+fmtN(r.n)+' unchanged lines hidden. Click to show.</span></div>';
   const idx=side===0?r.a:r.b;
   if(idx<0) return '<div class="r blank"><span class="ln"></span><span class="tx"></span></div>';
   const text=side===0?S.A[idx]:S.B[idx];
+  const isXml=S.format==='xml';
   let cls='',html;
   if(r.k===2||r.k===3) cls=r.k===2?'del':'add';
   else if(r.k===1) cls=side===0?'del':'add';
@@ -1081,7 +1152,8 @@ function sbsRow(side,i){
     if(c===undefined){c=intra(S.A[r.a],S.B[r.b]);S.intra.set(i,c);}
     html=c?c[side]:esc(text);
   }else html=esc(text);
-  return '<div class="r '+cls+'"><span class="ln">'+(idx+1)+'</span><span class="tx">'+html+'</span></div>';
+  if(isXml)html=xmlSyntaxHtml(html);
+  return '<div class="r '+cls+(isXml?' xml':'')+'"><span class="ln">'+(idx+1)+'</span><span class="tx">'+html+'</span></div>';
 }
 
 /* ---------- unified / normal text ---------- */
@@ -1165,7 +1237,7 @@ function renderView(keepFolds){
     const u=S.view==='uni'?buildUnified(ctx):buildNormal();
     S.uni=u; S.hunkRows=u.starts;
     const L=u.lines, W=Math.ceil(10+maxCols(L,l=>l.t)*cw+28);
-    mount([{row:i=>{const l=L[i];return '<div class="r '+l.c+'"><span class="tx">'+esc(l.t)+'</span></div>';},width:W}],L.length);
+    mount([{row:i=>{const l=L[i],isXml=S.format==='xml';let html=esc(l.t);if(isXml)html=xmlSyntaxHtml(html);return '<div class="r '+l.c+(isXml?' xml':'')+'"><span class="tx">'+html+'</span></div>';},width:W}],L.length);
   }
   S.cur=-1; S.pin=null; trackCur(); updateNav();
 }
