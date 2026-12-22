@@ -934,7 +934,12 @@ function parseYamlDocument(source,lineOffset=0){
         const key=String(yamlScalar(t.slice(0,c))),v=t.slice(c+1).trim();pos++;
         if(Object.prototype.hasOwnProperty.call(value,key))throw new Error('Duplicate YAML key '+key+' at line '+item.line);
         if(v==='|'||v==='>'){const parts=[];while(pos<lines.length&&lines[pos].indent>indent){parts.push(lines[pos].text);pos++;}value[key]=v==='|'?parts.join('\n'):parts.join(' ');}
-        else if(!v){if(pos<lines.length&&lines[pos].indent>indent){const r=block(pos,lines[pos].indent);value[key]=r.value;pos=r.pos;}else value[key]=null;}
+        else if(!v){
+          const next=pos<lines.length?lines[pos]:null;
+          const indentationlessSequence=next&&next.indent===indent&&(next.text==='-'||next.text.startsWith('- '));
+          if(next&&(next.indent>indent||indentationlessSequence)){const r=block(pos,next.indent);value[key]=r.value;pos=r.pos;}
+          else value[key]=null;
+        }
         else value[key]=yamlScalar(v);
       }
       if(pos<lines.length&&lines[pos].indent>indent)throw new Error('Unexpected indentation at line '+lines[pos].line);
