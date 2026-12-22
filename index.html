@@ -900,7 +900,7 @@ function yamlScalar(raw){
   if(/^[&*!]|^<<:/.test(s))throw new Error('YAML anchors, aliases and tags are not supported by the built-in parser');
   return s;
 }
-function parseYaml(source){
+function parseYamlDocument(source,lineOffset=0){
   const raw=source.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').split('\n'),lines=[];
   raw.forEach((line,i)=>{
     if(!line.trim()||/^\s*(---|\.\.\.)\s*$/.test(line))return;
@@ -908,7 +908,7 @@ function parseYaml(source){
     for(let j=0;j<line.length;j++){const c=line[j];if(q){if(c===q&&line[j-1]!=='\\')q='';}else if(c==='"'||c==="'")q=c;else if(c==='#'&&(j===0||/\s/.test(line[j-1]))){end=j;break;}}
     const s=line.slice(0,end).replace(/\s+$/,'');if(!s.trim())return;
     const indent=s.match(/^ */)[0].length;if(s.slice(indent).includes('\t'))throw new Error('Tabs are not valid YAML indentation (line '+(i+1)+')');
-    lines.push({indent,text:s.slice(indent),line:i+1});
+    lines.push({indent,text:s.slice(indent),line:i+1+lineOffset});
   });
   if(!lines.length)return null;
   function block(pos,indent){
@@ -939,6 +939,32 @@ function parseYaml(source){
     return {value,pos};
   }
   const r=block(0,lines[0].indent);if(r.pos!==lines.length)throw new Error('Could not parse YAML near line '+lines[r.pos].line);return r.value;
+}
+/* Parse a YAML stream as independent documents. Kubernetes manifests commonly
+   contain repeated top-level keys (apiVersion, kind, metadata) in separate
+   documents divided by ---; those keys are duplicates only within one mapping,
+   never across document boundaries. Keep document order for stable comparison. */
+function parseYaml(source){
+  const normalized=String(source).replace(/^\\uFEFF/,'').replace(/\\r\\n?/g,'\\n');
+  const raw=normalized.split('\\n'), documents=[];
+  let current=[], startLine=1;
+  function finish(){
+    const text=current.join('\\n');
+    if(text.trim()) documents.push(parseYamlDocument(text,startLine-1));
+    current=[];
+  }
+  raw.forEach((line,index)=>{
+    if(/^---(?:[ \\t]+#.*)?[ \\t]*$/.test(line)){
+      finish();
+      startLine=index+2;
+    }else if(/^\\.\\.\\.(?:[ \\t]+#.*)?[ \\t]*$/.test(line)){
+      finish();
+      startLine=index+2;
+    }else current.push(line);
+  });
+  finish();
+  if(!documents.length)return null;
+  return documents.length===1?documents[0]:documents;
 }
 function structuredLines(source,format){
   if(format==='json')return flattenValue(JSON.parse(source));
