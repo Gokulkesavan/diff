@@ -945,19 +945,19 @@ function parseYamlDocument(source,lineOffset=0){
    documents divided by ---; those keys are duplicates only within one mapping,
    never across document boundaries. Keep document order for stable comparison. */
 function parseYaml(source){
-  const normalized=String(source).replace(/^\\uFEFF/,'').replace(/\\r\\n?/g,'\\n');
-  const raw=normalized.split('\\n'), documents=[];
+  const normalized=String(source).replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n');
+  const raw=normalized.split('\n'), documents=[];
   let current=[], startLine=1;
   function finish(){
-    const text=current.join('\\n');
+    const text=current.join('\n');
     if(text.trim()) documents.push(parseYamlDocument(text,startLine-1));
     current=[];
   }
   raw.forEach((line,index)=>{
-    if(/^---(?:[ \\t]+#.*)?[ \\t]*$/.test(line)){
+    if(/^---(?:[ \t]+#.*)?[ \t]*$/.test(line)){
       finish();
       startLine=index+2;
-    }else if(/^\\.\\.\\.(?:[ \\t]+#.*)?[ \\t]*$/.test(line)){
+    }else if(/^\.\.\.(?:[ \t]+#.*)?[ \t]*$/.test(line)){
       finish();
       startLine=index+2;
     }else current.push(line);
