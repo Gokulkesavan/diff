@@ -708,21 +708,25 @@ function flattenValue(value){
   const scalar=v=>JSON.stringify(v);
   function walk(v,depth,label,sequenceItem){
     const pad='  '.repeat(depth);
-    const prefix=sequenceItem?pad+'- ':(label===null?pad:pad+label+': ');
+    const keyPrefix=label===null?'':label+': ';
     if(Array.isArray(v)){
-      if(!v.length){out.push(prefix+'[]');return;}
       if(label!==null)out.push(pad+label+':');
+      if(!v.length){if(label===null)out.push(pad+'[]');else out[out.length-1]=pad+label+': []';return;}
       v.forEach(item=>walk(item,depth+(label!==null?1:0),null,true));
       return;
     }
     if(v&&typeof v==='object'){
       const keys=Object.keys(v).sort();
-      if(!keys.length){out.push(prefix+'{}');return;}
-      if(label!==null)out.push(pad+label+':');
-      keys.forEach(key=>walk(v[key],depth+(label!==null?1:0),key,false));
+      if(!keys.length){
+        out.push(pad+(sequenceItem?'- ':'')+keyPrefix+'{}');
+        return;
+      }
+      if(sequenceItem)out.push(pad+'-');
+      else if(label!==null)out.push(pad+label+':');
+      keys.forEach(key=>walk(v[key],depth+(sequenceItem||label!==null?1:0),key,false));
       return;
     }
-    out.push(prefix+scalar(v));
+    out.push(pad+(sequenceItem?'- ':'')+keyPrefix+scalar(v));
   }
   walk(value,0,null,false);
   return out;
