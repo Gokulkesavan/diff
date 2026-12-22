@@ -924,7 +924,7 @@ function parseYamlDocument(source,lineOffset=0){
           if(/^[|>][+-]?$/.test(rest)){
             const parts=[];
             while(pos<lines.length&&lines[pos].indent>indent){parts.push(lines[pos].text);pos++;}
-            value.push(rest[0]==='|'?parts.join('\\n'):parts.join(' '));
+            value.push(rest[0]==='|'?parts.join('\n'):parts.join(' '));
           }else value.push(yamlScalar(rest));
           continue;
         }
