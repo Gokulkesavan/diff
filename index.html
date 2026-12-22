@@ -920,7 +920,14 @@ function parseYamlDocument(source,lineOffset=0){
         const rest=t==='-'?'':t.slice(2).trim();pos++;
         if(!rest){if(pos<lines.length&&lines[pos].indent>indent){const r=block(pos,lines[pos].indent);value.push(r.value);pos=r.pos;}else value.push(null);continue;}
         const c=yamlColon(rest);
-        if(c<0){value.push(yamlScalar(rest));continue;}
+        if(c<0){
+          if(/^[|>][+-]?$/.test(rest)){
+            const parts=[];
+            while(pos<lines.length&&lines[pos].indent>indent){parts.push(lines[pos].text);pos++;}
+            value.push(rest[0]==='|'?parts.join('\\n'):parts.join(' '));
+          }else value.push(yamlScalar(rest));
+          continue;
+        }
         const obj={},key=String(yamlScalar(rest.slice(0,c))),v=rest.slice(c+1).trim();
         // In "- key: value", following entries at the mapping indentation are
         // siblings, not the value of "key". Only deeper indentation is nested.
