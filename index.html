@@ -700,14 +700,32 @@ function detectFormat(a,b){
   return 'text';
 }
 function pointerPart(s){return String(s).replace(/~/g,'~0').replace(/\//g,'~1');}
+/* Render parsed JSON/YAML as a readable tree. Do not expose synthetic
+   JSON-pointer-like paths as the comparison content: those are useful for
+   machine diagnostics, but make the visual diff look like a schema dump. */
 function flattenValue(value){
   const out=[];
-  function walk(v,p){
-    if(Array.isArray(v)){if(!v.length){out.push(p+' = []');return;}v.forEach((x,i)=>walk(x,p+'['+i+']'));return;}
-    if(v&&typeof v==='object'){const keys=Object.keys(v).sort();if(!keys.length){out.push(p+' = {}');return;}keys.forEach(k=>walk(v[k],p+'/'+pointerPart(k)));return;}
-    out.push(p+' = '+JSON.stringify(v));
+  const scalar=v=>JSON.stringify(v);
+  function walk(v,depth,label,sequenceItem){
+    const pad='  '.repeat(depth);
+    const prefix=sequenceItem?pad+'- ':(label===null?pad:pad+label+': ');
+    if(Array.isArray(v)){
+      if(!v.length){out.push(prefix+'[]');return;}
+      if(label!==null)out.push(pad+label+':');
+      v.forEach(item=>walk(item,depth+(label!==null?1:0),null,true));
+      return;
+    }
+    if(v&&typeof v==='object'){
+      const keys=Object.keys(v).sort();
+      if(!keys.length){out.push(prefix+'{}');return;}
+      if(label!==null)out.push(pad+label+':');
+      keys.forEach(key=>walk(v[key],depth+(label!==null?1:0),key,false));
+      return;
+    }
+    out.push(prefix+scalar(v));
   }
-  walk(value,'$');return out;
+  walk(value,0,null,false);
+  return out;
 }
 function stripExternalXmlDoctype(source){
   let start=-1;
