@@ -1274,9 +1274,9 @@ function buildNormal(){
     else if(bl===0) head=r(as,al)+'d'+bs;
     else head=r(as,al)+'c'+r(bs,bl);
     out.push({c:'hunk',t:head});
-    for(let k=0;k<al;k++) out.push({c:'del',t:'< '+A[as+k]});
+    for(let k=0;k<al;k++) out.push({c:'del',t:'< '+A[as+k],oldNo:as+k+1,newNo:null});
     if(al>0&&bl>0) out.push({c:'sep',t:'---'});
-    for(let k=0;k<bl;k++) out.push({c:'add',t:'> '+B[bs+k]});
+    for(let k=0;k<bl;k++) out.push({c:'add',t:'> '+B[bs+k],oldNo:null,newNo:bs+k+1});
   }
   return {lines:out,starts};
 }
