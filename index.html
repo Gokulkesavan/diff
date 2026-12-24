@@ -266,6 +266,10 @@ main{flex:1;min-height:0;display:flex;flex-direction:column}
   text-align:right;color:var(--muted);background:var(--gutter);
   user-select:none;font-size:11.5px;border-right:1px solid var(--line);
 }
+.r .ln.old,.r .ln.new{width:48px;padding-right:8px}
+.r .ln.new{left:48px;border-right:1px solid var(--line)}
+.r .ln.old{border-right:0}
+.r .ln.empty{color:transparent}
 .r .tx{flex:none;padding:0 16px 0 12px}
 .r.del{background:var(--del-bg)} .r.del .ln{background:var(--del-gut);color:var(--ink)}
 .r.add{background:var(--add-bg)} .r.add .ln{background:var(--add-gut);color:var(--ink)}
@@ -954,7 +958,16 @@ function parseYamlDocument(source,lineOffset=0){
         // In "- key: value", following entries at the mapping indentation are
         // siblings, not the value of "key". Only deeper indentation is nested.
         const mappingIndent=indent+2;
-        if(!v){if(pos<lines.length&&lines[pos].indent>mappingIndent){const r=block(pos,lines[pos].indent);obj[key]=r.value;pos=r.pos;}else obj[key]=null;}
+        if(!v){
+          const next=pos<lines.length?lines[pos]:null;
+          // YAML permits an indentationless sequence as a mapping value:
+          //   env:
+          //   - name: TERM
+          // The dash is aligned with the mapping key, not indented beneath it.
+          const indentationlessSequence=next&&next.indent===mappingIndent&&(next.text==='-'||next.text.startsWith('- '));
+          if(next&&(next.indent>mappingIndent||indentationlessSequence)){const r=block(pos,next.indent);obj[key]=r.value;pos=r.pos;}
+          else obj[key]=null;
+        }
         else obj[key]=yamlScalar(v);
         if(pos<lines.length&&lines[pos].indent>indent){const r=block(pos,lines[pos].indent);if(!Array.isArray(r.value)&&r.value&&typeof r.value==='object')Object.assign(obj,r.value);else throw new Error('Invalid sequence mapping continuation at line '+item.line);pos=r.pos;}
         value.push(obj);
@@ -1237,15 +1250,15 @@ function buildUnified(ctx){
     const aLen=lastA+trail-aS, bLen=lastB+trail-bS;
     starts.push(out.length);
     out.push({c:'hunk',t:'@@ -'+rng(aS,aLen)+' +'+rng(bS,bLen)+' @@'});
-    let ai=aS;
+    let ai=aS,bi=bS;
     for(let h=g;h<=e;h++){
       const as=H[h*4],al=H[h*4+1],bs=H[h*4+2],bl=H[h*4+3];
-      while(ai<as) out.push({c:'ctx',t:' '+A[ai++]});
-      for(let k=0;k<al;k++) out.push({c:'del',t:'-'+A[as+k]});
-      for(let k=0;k<bl;k++) out.push({c:'add',t:'+'+B[bs+k]});
-      ai=as+al;
+      while(ai<as){out.push({c:'ctx',t:' '+A[ai],oldNo:ai+1,newNo:bi+1});ai++;bi++;}
+      for(let k=0;k<al;k++) out.push({c:'del',t:'-'+A[as+k],oldNo:as+k+1,newNo:null});
+      for(let k=0;k<bl;k++) out.push({c:'add',t:'+'+B[bs+k],oldNo:null,newNo:bs+k+1});
+      ai=as+al;bi=bs+bl;
     }
-    for(let t=0;t<trail;t++) out.push({c:'ctx',t:' '+A[ai++]});
+    for(let t=0;t<trail;t++){out.push({c:'ctx',t:' '+A[ai],oldNo:ai+1,newNo:bi+1});ai++;bi++;}
     g=e+1;
   }
   return {lines:out,starts};
@@ -1299,8 +1312,14 @@ function renderView(keepFolds){
   }else{
     const u=S.view==='uni'?buildUnified(ctx):buildNormal();
     S.uni=u; S.hunkRows=u.starts;
-    const L=u.lines, W=Math.ceil(10+maxCols(L,l=>l.t)*cw+28);
-    mount([{row:i=>{const l=L[i],isXml=S.format==='xml';let html=esc(l.t);if(isXml)html=xmlSyntaxHtml(html);return '<div class="r '+l.c+(isXml?' xml':'')+'"><span class="tx">'+html+'</span></div>';},width:W}],L.length);
+    const L=u.lines, W=Math.ceil(106+maxCols(L,l=>l.t)*cw+28);
+    mount([{row:i=>{
+      const l=L[i],isXml=S.format==='xml';let html=esc(l.t);if(isXml)html=xmlSyntaxHtml(html);
+      const numbers=l.c==='ctx'||l.c==='del'||l.c==='add'
+        ?'<span class="ln old">'+(l.oldNo??'')+'</span><span class="ln new">'+(l.newNo??'')+'</span>'
+        :'';
+      return '<div class="r '+l.c+(isXml?' xml':'')+'">'+numbers+'<span class="tx">'+html+'</span></div>';
+    },width:W}],L.length);
   }
   S.cur=-1; S.pin=null; trackCur(); updateNav();
 }
