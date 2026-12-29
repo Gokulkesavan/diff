@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Text diff</title>
+<title>File diff</title>
 <style>
 :root{
   --bg:#f8fafc;
@@ -305,6 +305,8 @@ mark{background:var(--del-strong);color:inherit;border-radius:3px;padding:1px 0}
   .r.xml .xml-cdata{color:#fbbf24}
 }
 .r.hunk{background:var(--hunk);color:var(--accent);font-weight:500}
+.r.active-hunk .ln:first-child,.r.active-hunk.hunk{box-shadow:inset 3px 0 0 var(--accent)}
+.opts label:has(input:disabled){opacity:.48;cursor:default}
 .r.hdr,.r.sep{color:var(--muted)}
 .r.hdr .tx,.r.sep .tx{font-weight:600}
 
@@ -664,8 +666,54 @@ function diffLines(aText,bText,o){
     h.push(si,i-si,sj,j-sj);
     del+=i-si;add+=j-sj;
   }
-  return {hunks:Int32Array.from(h),nA:n,nB:m,del:del,add:add};
+  var hunks=Int32Array.from(h);
+  var mv=findMovedCore(A,B,hunks,o);
+  return {hunks:hunks,nA:n,nB:m,del:del,add:add,movA:mv.movA,movB:mv.movB};
 }
+
+/* Moved lines detection runs inside the worker to keep the main thread responsive. */
+function findMovedCore(A,B,H,o){
+  var key=makeKey(o||{});
+  var movA=new Map(),movB=new Map();
+  var realRe=/[\p{L}\p{N}]/gu;
+  function real(k){var m=k.match(realRe);return m&&m.length>=3;}
+  var del=new Map(),add=new Map(),where=new Map(),times=new Map();
+  var h,i,j,k,list,n,solid,best,from,tried,sure;
+  for(h=0;h<H.length;h+=4){
+    for(i=H[h];i<H[h]+H[h+1];i++){
+      k=key(A[i]);del.set(i,k);
+      list=where.get(k);if(!list){list=[];where.set(k,list);}list.push(i);
+    }
+    for(j=H[h+2];j<H[h+2]+H[h+3];j++){
+      k=key(B[j]);add.set(j,k);times.set(k,(times.get(k)||0)+1);
+    }
+  }
+  add.forEach(function(k,j){
+    if(movB.has(j))return;
+    var candidates=where.get(k);
+    if(!candidates)return;
+    best=0;from=-1;tried=0;
+    for(var c=0;c<candidates.length;c++){
+      i=candidates[c];
+      if(movA.has(i))continue;
+      n=0;solid=false;
+      while(del.has(i+n)&&!movA.has(i+n)&&!movB.has(j+n)&&del.get(i+n)===add.get(j+n)){
+        if(!solid)solid=real(del.get(i+n));
+        n++;
+      }
+      if(solid&&n>best){best=n;from=i;}
+      if(++tried===50)break;
+    }
+    if(!best)return;
+    sure=best>1||(candidates.length===1&&times.get(k)===1);
+    for(n=0;n<best;n++){
+      movA.set(from+n,{line:j+n,sure:sure});
+      movB.set(j+n,{line:from+n,sure:sure});
+    }
+  });
+  return {A:A,B:B,movA:Array.from(movA.entries()),movB:Array.from(movB.entries())};
+}
+
 </script>
 
 <script>
@@ -674,7 +722,7 @@ function diffLines(aText,bText,o){
 const $=s=>document.querySelector(s);
 const ROW=20, BUF=12;
 const coreSrc=document.getElementById('core').textContent;
-const core=new Function(coreSrc+';return{splitLines:splitLines,diffSeq:diffSeq,diffLines:diffLines,makeKey:makeKey};')();
+const core=new Function(coreSrc+';return{splitLines:splitLines,diffSeq:diffSeq,diffLines:diffLines,makeKey:makeKey,findMovedCore:findMovedCore};')();
 const glue='\nself.onmessage=function(e){var d=e.data,t=performance.now();var r=diffLines(d.a,d.b,d.opts);r.ms=performance.now()-t;self.postMessage(r,[r.hunks.buffer]);};';
 let workerURL=null;
 try{ workerURL=URL.createObjectURL(new Blob([coreSrc,glue],{type:'text/javascript'})); }catch(e){}
@@ -683,7 +731,7 @@ const ESC={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'};
 const esc=s=>s.replace(/[&<>"]/g,c=>ESC[c]);
 const fmtN=n=>n.toLocaleString('en-US');
 
-const S={pin:null,pinTop:0,A:[],B:[],res:null,view:'sbs',wrap:true,expanded:new Set(),rows:[],hunkRows:[],cur:-1,uni:null,intra:new Map(),ms:0};
+const S={pin:null,pinTop:0,A:[],B:[],fileA:'',fileB:'',movA:new Map(),movB:new Map(),res:null,view:'sbs',wrap:true,expanded:new Set(),rows:[],hunkRows:[],cur:-1,uni:null,intra:new Map(),ms:0};
 let V=null, cancelFn=null, cw=7.5;
 
 /* ---------- inputs ---------- */
@@ -719,16 +767,48 @@ async function readFileText(file){
     const match=declaration&&declaration[0].match(/\bencoding\s*=\s*(['"])([^'"]+)\1/i);
     if(match)encoding=match[2];
   }
-  try{return new TextDecoder(encoding).decode(bytes);}
+  try{
+    const text=new TextDecoder(encoding).decode(bytes);
+    const hasReplacement=text.indexOf('\uFFFD')!==-1;
+    return {text,warning:hasReplacement?'Warning: some bytes in "'+file.name+'" could not be decoded as '+encoding+' and were replaced with \uFFFD.':''};
+  }
   catch(e){throw new Error('Cannot decode '+file.name+' using XML-declared encoding "'+encoding+'": '+e.message);}
 }
 
+function updateLabels(){
+  $('#paneA .in-head label').textContent=S.fileA||'Original';
+  $('#paneB .in-head label').textContent=S.fileB||'Modified';
+}
+function detectFormat(name){
+  const ext=(name.split('.').pop()||'').toLowerCase();
+  if(ext==='json') return 'json';
+  if(ext==='yaml'||ext==='yml') return 'yaml';
+  if(ext==='xml'||ext==='svg'||ext==='xhtml') return 'xml';
+  return null;
+}
+function setFmt(fmt){
+  FMT=fmt;
+  document.querySelectorAll('[data-fmt]').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.fmt===fmt)));
+}
+async function loadInto(area,file){
+  const {text,warning}=await readFileText(file);
+  area.value=text;
+  if(area===ta) S.fileA=file.name; else S.fileB=file.name;
+  updateLabels(); updateMeta();
+  const det=detectFormat(file.name)||'text';
+  if(det!==FMT) setFmt(det);
+  showErr(warning||'');
+}
 const pick=$('#filePick'); let pickTarget=null;
 document.querySelectorAll('[data-open]').forEach(b=>b.addEventListener('click',()=>{pickTarget=$('#'+b.dataset.open);pick.value='';pick.click();}));
-document.querySelectorAll('[data-clear]').forEach(b=>b.addEventListener('click',()=>{$('#'+b.dataset.clear).value='';updateMeta();}));
+document.querySelectorAll('[data-clear]').forEach(b=>b.addEventListener('click',()=>{
+  const t=$('#'+b.dataset.clear); t.value='';
+  if(t===ta) S.fileA=''; else S.fileB='';
+  updateLabels(); updateMeta();
+}));
 pick.addEventListener('change',async()=>{
   const f=pick.files[0]; if(!f||!pickTarget) return;
-  try{pickTarget.value=await readFileText(f);updateMeta();showErr('');}
+  try{await loadInto(pickTarget,f);}
   catch(e){showErr('File load failed: '+e.message);}
 });
 for(const [pane,area] of [['#paneA',ta],['#paneB',tb]]){
@@ -738,13 +818,16 @@ for(const [pane,area] of [['#paneA',ta],['#paneB',tb]]){
   p.addEventListener('drop',async e=>{
     e.preventDefault();p.classList.remove('drag');
     const f=e.dataTransfer.files&&e.dataTransfer.files[0];
-    if(f){try{area.value=await readFileText(f);updateMeta();showErr('');}catch(err){showErr('File load failed: '+err.message);}}
+    if(f){try{await loadInto(area,f);}catch(err){showErr('File load failed: '+err.message);}}
   });
 }
-$('#swap').addEventListener('click',()=>{const t=ta.value;ta.value=tb.value;tb.value=t;updateMeta();});
+$('#swap').addEventListener('click',()=>{
+  const t=ta.value;ta.value=tb.value;tb.value=t;
+  const fn=S.fileA;S.fileA=S.fileB;S.fileB=fn;
+  updateLabels(); updateMeta();
+});
 
 /* ---------- structured document comparison ---------- */
-function pointerPart(s){return String(s).replace(/~/g,'~0').replace(/\//g,'~1');}
 /* Render parsed JSON/YAML as a readable tree. Do not expose synthetic
    JSON-pointer-like paths as the comparison content: those are useful for
    machine diagnostics, but make the visual diff look like a schema dump. */
@@ -942,8 +1025,9 @@ function yamlLines(source){
   const first=source.replace(/^\uFEFF/,'').split('\n').find(l=>l.trim()&&!l.trim().startsWith('#'))||'';
   if(/^[ \t]/.test(first))throw new Error('indented fragment');
   const docs=jsyaml.loadAll(source,null,{schema:YAML_SCHEMA});
-  if(docs.some(d=>d===null||typeof d!=='object'))throw new Error('not a mapping or list');
-  return docs.flatMap((d,i)=>(i?['---']:[]).concat(flattenValue(d)));
+  const nonNull=docs.filter(d=>d!==null&&d!==undefined);
+  if(nonNull.some(d=>typeof d!=='object'))throw new Error('not a mapping or list');
+  return docs.flatMap((d,i)=>(i?['---']:[]).concat(d===null||d===undefined?[]:flattenValue(d)));
 }
 function structuredLines(source,format){
   if(format==='json')return flattenValue(LosslessJSON.parse(source.replace(/^\uFEFF/,'')));
@@ -968,8 +1052,14 @@ function runDiff(a,b,opts){
     w.postMessage({a,b,opts});
   });
 }
+function syncOptPrecedence(){
+  const w=$('#oW').checked, b=$('#oB').checked;
+  $('#oB').disabled=w;
+  $('#oZ').disabled=w||b;
+}
 function setBusy(on){
   $('#go').disabled=on; document.querySelectorAll('.opts input,[data-fmt]').forEach(c=>c.disabled=on); $('#cancel').hidden=!on; $('#swap').disabled=on;
+  if(!on) syncOptPrecedence();
   $('#status').textContent=on?'Comparing…':(S.format?'Format: '+S.format.toUpperCase():'');
 }
 function showErr(msg){ const e=$('#err'); e.hidden=!msg; e.textContent=msg||''; }
@@ -994,9 +1084,10 @@ async function run(){
     S.format=format; S.A=left; S.B=right;
     S.noA=!!x&&!x.endsWith('\n'); S.noB=!!y&&!y.endsWith('\n');
     showErr(note);
-    S.res=res; findMoved(opts);
+    S.res=res;
+    S.movA=new Map(res.movA||[]); S.movB=new Map(res.movB||[]);
     S.stA=format==='xml'?xmlStates(left):[]; S.stB=format==='xml'?xmlStates(right):[];
-    S.res=res; S.expanded=new Set(); S.cur=-1; S.ms=res.ms;
+    S.expanded=new Set(); S.cur=-1; S.ms=res.ms;
     $('#inputs').hidden=true; $('#result').hidden=false; $('#editBtn').hidden=false;
     cw=measureChar();
     renderView();
@@ -1011,11 +1102,10 @@ $('#go').addEventListener('click',run);
 let FMT='text';
 const rerun=()=>{ if(!$('#result').hidden) run(); };
 document.querySelectorAll('[data-fmt]').forEach(b=>b.addEventListener('click',()=>{
-  FMT=b.dataset.fmt; showErr('');
-  document.querySelectorAll('[data-fmt]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  setFmt(b.dataset.fmt); showErr('');
   rerun();
 }));
-document.querySelectorAll('.opts input').forEach(c=>c.addEventListener('change',rerun));
+document.querySelectorAll('.opts input').forEach(c=>c.addEventListener('change',()=>{syncOptPrecedence();rerun();}));
 $('#cancel').addEventListener('click',()=>{ if(cancelFn) cancelFn(); });
 $('#editBtn').addEventListener('click',()=>{
   $('#result').hidden=true; $('#inputs').hidden=false; $('#editBtn').hidden=true;
@@ -1025,6 +1115,7 @@ document.addEventListener('keydown',e=>{
   const tag=(e.target.tagName||'').toLowerCase();
   if(tag==='textarea'||tag==='input'||tag==='select'||e.ctrlKey||e.metaKey||e.altKey) return;
   if($('#result').hidden) return;
+  if(e.key==='Escape'){ $('#editBtn').click(); return; }
   if(e.key==='n') jump(1); else if(e.key==='p') jump(-1);
 });
 
@@ -1063,12 +1154,17 @@ function mount(sides,count){
   if(S.wrap){
     panes.forEach(p=>{p.sizer.style.height='auto';p.sizer.style.width='100%';p.win.style.position='relative';p.win.style.width='100%';p.win.style.transform='none';p.win.innerHTML=Array.from({length:count},(_,i)=>p.s.row(i)).join('');});
     const lists=panes.map(p=>Array.from(p.win.children));
-    for(let i=0;i<count;i++){
-      let h=ROW; for(const list of lists) if(list[i]) h=Math.max(h,list[i].getBoundingClientRect().height);
-      for(const list of lists) if(list[i]) list[i].style.height=Math.ceil(h)+'px';
+    function syncHeights(){
+      for(const list of lists) for(const el of list) el.style.height='';
+      for(let i=0;i<count;i++){
+        let h=ROW; for(const list of lists) if(list[i]) h=Math.max(h,list[i].getBoundingClientRect().height);
+        for(const list of lists) if(list[i]) list[i].style.height=Math.ceil(h)+'px';
+      }
+      panes.forEach(p=>{p.sizer.style.height=p.win.getBoundingClientRect().height+'px';});
     }
-    panes.forEach(p=>{p.sizer.style.height=p.win.getBoundingClientRect().height+'px';p.vp.addEventListener('scroll',()=>{for(const q of panes){if(q!==p){q.vp.scrollTop=p.vp.scrollTop;q.vp.scrollLeft=p.vp.scrollLeft;}}trackCur();},{passive:true});});
-    V={panes,master,paint:()=>{},count}; return;
+    syncHeights();
+    panes.forEach(p=>{p.vp.addEventListener('scroll',()=>{for(const q of panes){if(q!==p){q.vp.scrollTop=p.vp.scrollTop;q.vp.scrollLeft=p.vp.scrollLeft;}}trackCur();},{passive:true});});
+    V={panes,master,paint:()=>{},count,rowEls:lists[lists.length-1],lists,syncHeights}; return;
   }
   let lf=-1,ll=-1;
   function paint(force){
@@ -1076,11 +1172,17 @@ function mount(sides,count){
     const first=Math.max(0,Math.floor(top/ROW)-BUF), last=Math.min(count,Math.ceil((top+h)/ROW)+BUF);
     if(!force&&first===lf&&last===ll) return;
     lf=first;ll=last;
+    if(V){V.first=first;V.last=last;}
+    const activeRow=(S.cur>=0&&S.hunkRows.length)?S.hunkRows[S.cur]:-1;
     for(const p of panes){
       let html='';
       for(let i=first;i<last;i++) html+=p.s.row(i);
       p.win.innerHTML=html;
       p.win.style.transform='translateY('+(first*ROW)+'px)';
+      if(activeRow>=first&&activeRow<last){
+        const el=p.win.children[activeRow-first];
+        if(el) el.classList.add('active-hunk');
+      }
     }
   }
   panes.forEach(p=>p.vp.addEventListener('scroll',()=>{
@@ -1091,46 +1193,18 @@ function mount(sides,count){
     }
     paint(false); trackCur();
   },{passive:true}));
-  V={panes,master,paint,count};
+  V={panes,master,paint,count,first:0,last:0};
   paint(true);
 }
-window.addEventListener('resize',()=>{ if(!V) return; if(S.wrap) renderView(); else V.paint(true); });
+window.addEventListener('resize',()=>{ if(!V) return; if(S.wrap&&V.syncHeights){ const st=V.master.scrollTop; V.syncHeights(); V.master.scrollTop=st; } else V.paint(true); });
 $('#host').addEventListener('click',e=>{
   const f=e.target.closest('.fold'); if(!f||!V) return;
   const st=V.master.scrollTop;
   S.expanded.add(+f.dataset.id);
-  renderView(true);
+  renderView();
   V.master.scrollTop=st;
 });
 
-/* ---------- moved lines: removed here, added elsewhere ---------- */
-function findMoved(opts){
-  const key=core.makeKey(opts), H=S.res.hunks;
-  S.movA=new Map(); S.movB=new Map();
-  const real=k=>(k.match(/[\p{L}\p{N}]/gu)||[]).length>=3;
-  const del=new Map(), add=new Map(), where=new Map(), times=new Map();
-  for(let h=0;h<H.length;h+=4){
-    for(let i=H[h];i<H[h]+H[h+1];i++){
-      const k=key(S.A[i]); del.set(i,k);
-      if(!where.has(k))where.set(k,[]); where.get(k).push(i);
-    }
-    for(let j=H[h+2];j<H[h+2]+H[h+3];j++){const k=key(S.B[j]); add.set(j,k); times.set(k,(times.get(k)||0)+1);}
-  }
-  for(const [j,k] of add){
-    if(S.movB.has(j))continue;
-    let best=0,from=-1,tried=0;
-    for(const i of where.get(k)||[]){
-      if(S.movA.has(i))continue;
-      let n=0,solid=false;
-      while(del.has(i+n)&&!S.movA.has(i+n)&&!S.movB.has(j+n)&&del.get(i+n)===add.get(j+n)){solid=solid||real(del.get(i+n));n++;}
-      if(solid&&n>best){best=n;from=i;}
-      if(++tried===50)break; /* bound the work on very repetitive files */
-    }
-    if(!best)continue;
-    const sure=best>1||(where.get(k).length===1&&times.get(k)===1);
-    for(let n=0;n<best;n++){S.movA.set(from+n,{line:j+n,sure});S.movB.set(j+n,{line:from+n,sure});}
-  }
-}
 const movTag=(word,m)=>'<span class="movtag">\u21c5 '+(m.sure?'moved ':'possibly moved ')+word+' line '+(m.line+1)+'</span>';
 
 /* ---------- side-by-side model ---------- */
@@ -1205,11 +1279,18 @@ function xmlScan(s,state){
 function xmlStates(lines){let st=0;return lines.map(l=>{const before=st;st=xmlScan(l,st).state;return before;});}
 /* text stays raw until here: syntax spans and change marks are merged in one pass */
 function render(text,spans,marks){
+  if(!spans.length&&!marks.length) return esc(text);
   const cuts=new Set([0,text.length]);
-  for(const [a,b] of spans.concat(marks)){cuts.add(a);cuts.add(b);}
-  const p=[...cuts].sort((x,y)=>x-y); let out='',open=false;
+  for(const [a,b] of spans){cuts.add(a);cuts.add(b);}
+  for(const [a,b] of marks){cuts.add(a);cuts.add(b);}
+  const p=[...cuts].sort((x,y)=>x-y);
+  let out='',open=false,si=0,mi=0;
   for(let n=0;n+1<p.length;n++){
-    const a=p[n],b=p[n+1],hit=marks.some(([x,y])=>a>=x&&a<y),sp=spans.find(([x,y])=>a>=x&&a<y);
+    const a=p[n],b=p[n+1];
+    while(mi<marks.length&&marks[mi][1]<=a) mi++;
+    while(si<spans.length&&spans[si][1]<=a) si++;
+    const hit=mi<marks.length&&marks[mi][0]<=a&&a<marks[mi][1];
+    const sp=(si<spans.length&&spans[si][0]<=a&&a<spans[si][1])?spans[si]:null;
     if(hit!==open){out+=hit?'<mark>':'</mark>';open=hit;}
     out+=sp?'<span class="'+sp[2]+'">'+esc(text.slice(a,b))+'</span>':esc(text.slice(a,b));
   }
@@ -1241,7 +1322,7 @@ function sbsRow(side,i){
 const rng=(s0,len)=>len===0?s0+',0':(len===1?''+(s0+1):(s0+1)+','+len);
 function buildUnified(ctx){
   const H=S.res.hunks,A=S.A,B=S.B,nA=A.length,nh=H.length/4;
-  const out=[{c:'hdr',t:'--- original'},{c:'hdr',t:'+++ modified'}],starts=[];
+  const out=[{c:'hdr',t:'--- '+(S.fileA||'original')},{c:'hdr',t:'+++ '+(S.fileB||'modified')}],starts=[];
   let g=0;
   while(g<nh){
     let e=g;
@@ -1259,8 +1340,14 @@ function buildUnified(ctx){
     for(let h=g;h<=e;h++){
       const as=H[h*4],al=H[h*4+1],bs=H[h*4+2],bl=H[h*4+3];
       while(ai<as){out.push({c:'ctx',t:' '+A[ai],oldNo:ai+1,newNo:bi+1});ai++;bi++;}
-      for(let k=0;k<al;k++) out.push({c:'del',t:'-'+A[as+k],oldNo:as+k+1,newNo:null});
-      for(let k=0;k<bl;k++) out.push({c:'add',t:'+'+B[bs+k],oldNo:null,newNo:bs+k+1});
+      const pair=Math.min(al,bl);
+      const pairMarks=[];
+      for(let k=0;k<pair;k++){
+        const mov=S.movA.get(as+k);
+        pairMarks.push((mov&&mov.sure)?null:intra(A[as+k],B[bs+k]));
+      }
+      for(let k=0;k<al;k++) out.push({c:'del',t:'-'+A[as+k],oldNo:as+k+1,newNo:null,marks:k<pair&&pairMarks[k]?pairMarks[k][0]:[]});
+      for(let k=0;k<bl;k++) out.push({c:'add',t:'+'+B[bs+k],oldNo:null,newNo:bs+k+1,marks:k<pair&&pairMarks[k]?pairMarks[k][1]:[]});
       ai=as+al;bi=bs+bl;
     }
     for(let t=0;t<trail;t++){out.push({c:'ctx',t:' '+A[ai],oldNo:ai+1,newNo:bi+1});ai++;bi++;}
@@ -1302,11 +1389,14 @@ function diffText(){
 }
 
 /* ---------- rendering ---------- */
-function renderView(keepFolds){
+function renderView(){
   if(!S.res) return;
   const res=S.res, host=$('#host');
   $('#ctx').disabled=S.view==='nrm';
   $('#sbshead').hidden=S.view!=='sbs';
+  const hd=$('#sbshead').children;
+  hd[0].firstChild.textContent=S.fileA||'Original';
+  hd[1].firstChild.textContent=S.fileB||'Modified';
   $('#hA').textContent=fmtN(S.A.length)+(S.format==='text'?' lines':' reformatted '+S.format.toUpperCase()+' lines');
   $('#hB').textContent=fmtN(S.B.length)+(S.format==='text'?' lines':' reformatted '+S.format.toUpperCase()+' lines');
   const nh=res.hunks.length/4;
@@ -1330,9 +1420,11 @@ function renderView(keepFolds){
     const L=u.lines, W=Math.ceil(106+(maxCols(L,l=>l.t)+26)*cw+28);
     mount([{row:i=>{
       const l=L[i],isXml=S.format==='xml';let html=esc(l.t);
-      if(isXml&&(l.oldNo||l.newNo)){
+      if(l.oldNo||l.newNo){
         const old=l.oldNo!=null, n=(old?l.oldNo:l.newNo)-1, src=(old?S.A:S.B)[n], k=l.t.length-src.length;
-        html=esc(l.t.slice(0,k))+render(src,xmlScan(src,(old?S.stA:S.stB)[n]).spans,[]);
+        const spans=isXml?xmlScan(src,(old?S.stA:S.stB)[n]).spans:[];
+        const marks=l.marks||[];
+        if(spans.length||marks.length) html=esc(l.t.slice(0,k))+render(src,spans,marks);
       }
       const to=l.c==='del'?S.movA.get(l.oldNo-1):undefined, from=l.c==='add'?S.movB.get(l.newNo-1):undefined;
       const moved=(to||from||{}).sure;
@@ -1353,39 +1445,63 @@ function moveStats(){
 function optsOn(){const o=readOpts();return o.ignoreCase||o.ignoreSpaceChange||o.ignoreAllSpace||o.ignoreTrailing;}
 
 /* ---------- change navigation ---------- */
+function rowTop(rowIdx){
+  if(V&&V.rowEls&&V.rowEls[rowIdx]) return V.rowEls[rowIdx].offsetTop;
+  return rowIdx*ROW;
+}
+function highlightActive(){
+  if(!V) return;
+  const r=(S.cur>=0&&S.hunkRows.length)?S.hunkRows[S.cur]:-1;
+  if(V.lists){
+    for(const list of V.lists) for(const el of list) el.classList.remove('active-hunk');
+    if(r>=0) for(const list of V.lists) if(list[r]) list[r].classList.add('active-hunk');
+    return;
+  }
+  for(const p of V.panes){
+    for(const el of p.win.querySelectorAll('.active-hunk')) el.classList.remove('active-hunk');
+    if(r>=V.first&&r<V.last){
+      const el=p.win.children[r-V.first];
+      if(el) el.classList.add('active-hunk');
+    }
+  }
+}
 function trackCur(){
   const hr=S.hunkRows;
   if(!V||!hr.length){updateNav();return;}
   /* After a jump the page may be unable to scroll further (short result), so keep the jumped-to change current until the user scrolls elsewhere. */
   if(S.pin!==null){
-    if(Math.abs(V.master.scrollTop-S.pinTop)<=1){ if(S.cur!==S.pin){S.cur=S.pin;updateNav();} return; }
+    if(Math.abs(V.master.scrollTop-S.pinTop)<=1){ if(S.cur!==S.pin){S.cur=S.pin;updateNav();highlightActive();} return; }
     S.pin=null;
   }
-  const topRow=Math.floor(V.master.scrollTop/ROW)+2;
+  const threshold=V.master.scrollTop+2*ROW;
   let lo=0,hi=hr.length-1,ans=-1;
-  while(lo<=hi){const mid=(lo+hi)>>1; if(hr[mid]<=topRow){ans=mid;lo=mid+1;}else hi=mid-1;}
-  if(ans!==S.cur){S.cur=ans;updateNav();}
+  while(lo<=hi){const mid=(lo+hi)>>1; if(rowTop(hr[mid])<=threshold){ans=mid;lo=mid+1;}else hi=mid-1;}
+  if(ans!==S.cur){S.cur=ans;updateNav();highlightActive();}
 }
 function updateNav(){
   const n=S.hunkRows.length;
   $('#navlab').textContent=n===0?'':(S.cur<0?'Top of file':'Change '+fmtN(S.cur+1)+' of '+fmtN(n));
 }
-/* Scroll sideways so the first differing character of a change is on screen. */
+/* Scroll sideways so the first differing character of a change is on screen (tab-stop aware). */
 function revealCol(t){
-  if(!V||S.view!=='sbs') return;
+  if(!V||S.view!=='sbs'||S.wrap) return;
   const r=S.rows[S.hunkRows[t]];
   let x=0;
   if(r&&r.k===1){
     const a=S.A[r.a],b=S.B[r.b],n=Math.min(a.length,b.length);
-    let c=0; while(c<n&&a.charCodeAt(c)===b.charCodeAt(c)) c++;
-    x=66+c*cw;
+    let c=0,col=0;
+    while(c<n&&a.charCodeAt(c)===b.charCodeAt(c)){
+      col+=a.charCodeAt(c)===9?(4-(col%4)):1;
+      c++;
+    }
+    x=66+col*cw;
   }
   const w=V.master.clientWidth;
   V.master.scrollLeft = x>w-160 ? Math.max(0,x-w/2) : 0;
 }
 function goTo(t){
-  V.master.scrollTop=Math.max(0,(S.hunkRows[t]-2)*ROW);
-  S.pin=t; S.pinTop=V.master.scrollTop; S.cur=t; updateNav();
+  V.master.scrollTop=Math.max(0,rowTop(S.hunkRows[t])-2*ROW);
+  S.pin=t; S.pinTop=V.master.scrollTop; S.cur=t; updateNav(); highlightActive();
   revealCol(t);
 }
 function jump(dir){
@@ -1394,7 +1510,7 @@ function jump(dir){
   if(dir>0) t=Math.min(hr.length-1,S.cur+1);
   else{
     if(S.cur<0) t=0;
-    else{ const st=V.master.scrollTop; t=((hr[S.cur]-2)*ROW<st-1)?S.cur:Math.max(0,S.cur-1); }
+    else{ const st=V.master.scrollTop; t=(rowTop(hr[S.cur])-2*ROW<st-1)?S.cur:Math.max(0,S.cur-1); }
   }
   goTo(t);
 }
@@ -1425,10 +1541,13 @@ $('#copy').addEventListener('click',async()=>{
 });
 $('#dl').addEventListener('click',()=>{
   const blob=new Blob([diffText()],{type:'text/plain'});
-  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='changes.diff';
+  const baseA=(S.fileA||'').replace(/\.[^.]+$/,''), baseB=(S.fileB||'').replace(/\.[^.]+$/,'');
+  const dlName=(baseA&&baseB)?(baseA+'-vs-'+baseB+'.diff'):'changes.diff';
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=dlName;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 });
 
+syncOptPrecedence();
 updateMeta();
 })();
 </script>
