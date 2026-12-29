@@ -771,7 +771,7 @@ function flattenValue(value){
       }
       if(sequenceItem)out.push(pad+'-');
       else if(label!==null)out.push(pad+label+':');
-      keys.forEach(key=>walk(v[key],depth+(sequenceItem||label!==null?1:0),key,false));
+      keys.forEach(key=>walk(v[key],depth+(sequenceItem||label!==null?1:0),/^[\w.\-\/@$]+$/.test(key)?key:JSON.stringify(key),false));
       return;
     }
     out.push(pad+(sequenceItem?'- ':'')+keyPrefix+scalar(v));
@@ -819,9 +819,7 @@ function stripExternalXmlDoctype(source){
   const head=declaration.slice(0,subsetStart>=0?subsetStart:declaration.length-1);
   const nameMatch=/^<!DOCTYPE\s+([^\s>\[]+)/i.exec(head);
   if(!nameMatch)throw new Error('Could not read the XML DOCTYPE root name');
-  const publicMatch=/\bPUBLIC\s+(['"])(.*?)\1\s+(['"])(.*?)\3/i.exec(head);
-  const systemMatch=/\bSYSTEM\s+(['"])(.*?)\1/i.exec(head);
-  const info={name:nameMatch[1],publicId:publicMatch?publicMatch[2]:'',systemId:publicMatch?publicMatch[4]:(systemMatch?systemMatch[2]:''),safeDeclaration:''};
+  const info={raw:declaration,safeDeclaration:''};
 
   // The diff is local and does not need external DTD validation. Keep any
   // internal subset, but remove the external identifier to avoid network access.
@@ -927,18 +925,7 @@ function xmlLines(source){
 
   for(const n of Array.from(d.childNodes||[])){
     if(n.nodeType===10){
-      const info=sanitized.info;
-      const name=info?info.name:n.name;
-      const publicId=info?info.publicId:(n.publicId||'');
-      const systemId=info?info.systemId:(n.systemId||'');
-      let value='<!DOCTYPE '+name;
-      if(publicId)value+=' PUBLIC "'+publicId+'" "'+systemId+'"';
-      else if(systemId)value+=' SYSTEM "'+systemId+'"';
-      if(info&&info.safeDeclaration){
-        const subset=info.safeDeclaration.match(/\[[\s\S]*\]>/);
-        if(subset)value+=' '+subset[0].slice(0,-1);
-      }
-      out.push(value+'>');
+      if(sanitized.info)out.push(...sanitized.info.raw.split(/\r\n?|\n/));
     }else if(n.nodeType===8)emitComment(n.nodeValue,0);
     else if(n.nodeType===7){
       if(n.target.toLowerCase()!=='xml')out.push('<?'+n.target+(n.data?' '+n.data:'')+'?>');
@@ -994,7 +981,8 @@ async function run(){
   setBusy(true);
   try{
     let left,right,note='';
-    try{ left=structuredLines(a,format); right=structuredLines(b,format); }
+    try{ const lines=s=>structuredLines(s,format).flatMap(l=>format==='text'?[l]:l.split(/\r\n?|\n/));
+      left=lines(a); right=lines(b); }
     catch(e){
       if(format!=='yaml')throw e;
       note='Partial or invalid YAML, so both sides were compared as plain text ('+(e.reason||e.message)+').';
@@ -1007,6 +995,7 @@ async function run(){
     S.noA=!!x&&!x.endsWith('\n'); S.noB=!!y&&!y.endsWith('\n');
     showErr(note);
     S.res=res; findMoved(opts);
+    S.stA=format==='xml'?xmlStates(left):[]; S.stB=format==='xml'?xmlStates(right):[];
     S.res=res; S.expanded=new Set(); S.cur=-1; S.ms=res.ms;
     $('#inputs').hidden=true; $('#result').hidden=false; $('#editBtn').hidden=false;
     cw=measureChar();
@@ -1116,20 +1105,33 @@ $('#host').addEventListener('click',e=>{
 
 /* ---------- moved lines: removed here, added elsewhere ---------- */
 function findMoved(opts){
-  const key=core.makeKey(opts), H=S.res.hunks, gone=new Map();
+  const key=core.makeKey(opts), H=S.res.hunks;
   S.movA=new Map(); S.movB=new Map();
-  for(let h=0;h<H.length;h+=4) for(let i=H[h];i<H[h]+H[h+1];i++){
-    const k=key(S.A[i]);
-    if((k.match(/[\p{L}\p{N}]/gu)||[]).length<3) continue; /* skip blank lines, braces */
-    if(!gone.has(k)) gone.set(k,{at:[],next:0});
-    gone.get(k).at.push(i);
+  const real=k=>(k.match(/[\p{L}\p{N}]/gu)||[]).length>=3;
+  const del=new Map(), add=new Map(), where=new Map(), times=new Map();
+  for(let h=0;h<H.length;h+=4){
+    for(let i=H[h];i<H[h]+H[h+1];i++){
+      const k=key(S.A[i]); del.set(i,k);
+      if(!where.has(k))where.set(k,[]); where.get(k).push(i);
+    }
+    for(let j=H[h+2];j<H[h+2]+H[h+3];j++){const k=key(S.B[j]); add.set(j,k); times.set(k,(times.get(k)||0)+1);}
   }
-  for(let h=0;h<H.length;h+=4) for(let j=H[h+2];j<H[h+2]+H[h+3];j++){
-    const q=gone.get(key(S.B[j]));
-    if(q&&q.next<q.at.length){ const i=q.at[q.next++]; S.movA.set(i,j); S.movB.set(j,i); }
+  for(const [j,k] of add){
+    if(S.movB.has(j))continue;
+    let best=0,from=-1,tried=0;
+    for(const i of where.get(k)||[]){
+      if(S.movA.has(i))continue;
+      let n=0,solid=false;
+      while(del.has(i+n)&&!S.movA.has(i+n)&&!S.movB.has(j+n)&&del.get(i+n)===add.get(j+n)){solid=solid||real(del.get(i+n));n++;}
+      if(solid&&n>best){best=n;from=i;}
+      if(++tried===50)break; /* bound the work on very repetitive files */
+    }
+    if(!best)continue;
+    const sure=best>1||(where.get(k).length===1&&times.get(k)===1);
+    for(let n=0;n<best;n++){S.movA.set(from+n,{line:j+n,sure});S.movB.set(j+n,{line:from+n,sure});}
   }
 }
-const movTag=(word,i)=>'<span class="movtag">\u21c5 moved '+word+' line '+(i+1)+'</span>';
+const movTag=(word,m)=>'<span class="movtag">\u21c5 '+(m.sure?'moved ':'possibly moved ')+word+' line '+(m.line+1)+'</span>';
 
 /* ---------- side-by-side model ---------- */
 function buildSbs(ctx){
@@ -1170,24 +1172,48 @@ function intra(a,b){
   let same=0,tot=0;
   for(let i=0;i<ta_.length;i++){tot+=ta_[i].length;if(!r.chX[i])same+=ta_[i].length;}
   if(tot>0&&same/tot<0.3) return null; /* lines too different: whole-line colour reads better */
-  const mark=(toks,ch)=>{
-    let out='',open=false;
+  const ranges=(toks,ch)=>{
+    const out=[]; let pos=0;
     for(let i=0;i<toks.length;i++){
-      if(ch[i]&&!open){out+='<mark>';open=true;}
-      else if(!ch[i]&&open){out+='</mark>';open=false;}
-      out+=esc(toks[i]);
+      const end=pos+toks[i].length;
+      if(ch[i]){ if(out.length&&out[out.length-1][1]===pos)out[out.length-1][1]=end; else out.push([pos,end]); }
+      pos=end;
     }
-    return open?out+'</mark>':out;
+    return out;
   };
-  return [mark(ta_,r.chX),mark(tb_,r.chY)];
+  return [ranges(ta_,r.chX),ranges(tb_,r.chY)];
 }
-function xmlSyntaxHtml(html){
-  return html
-    .replace(/(&lt;\/?)([A-Za-z_:][\w:.-]*)/g,'$1<span class="xml-tag">$2</span>')
-    .replace(/(^|\s)([A-Za-z_:][\w:.-]*)(?=\s*=\s*&quot;)/g,'$1<span class="xml-attr">$2</span>')
-    .replace(/=(&quot;.*?&quot;)/g,'=<span class="xml-value">$1</span>')
-    .replace(/(&lt;!\[CDATA\[|\]\]&gt;)/g,'<span class="xml-cdata">$1</span>')
-    .replace(/(&lt;!--.*?--&gt;)/g,'<span class="xml-comment">$1</span>');
+/* state carried across lines: 0 markup, 1 inside comment, 2 inside CDATA */
+function xmlScan(s,state){
+  const spans=[]; let i=0,inTag=false,m;
+  const at=re=>{re.lastIndex=i;return re.exec(s);};
+  while(i<s.length){
+    if(state){
+      const close=state===1?'-->':']]>', e=s.indexOf(close,i), end=e<0?s.length:e+3;
+      if(state===1)spans.push([i,end,'xml-comment']); else if(e>=0)spans.push([e,end,'xml-cdata']);
+      if(e>=0)state=0; i=end;
+    }else if(s.startsWith('<!--',i)){spans.push([i,i+4,'xml-comment']);i+=4;state=1;}
+    else if(s.startsWith('<![CDATA[',i)){spans.push([i,i+9,'xml-cdata']);i+=9;state=2;}
+    else if(!inTag&&(m=at(/<\/?([A-Za-z_:][\w:.-]*)/y))){spans.push([i+m[0].length-m[1].length,i+m[0].length,'xml-tag']);i+=m[0].length;inTag=true;}
+    else if(inTag&&s[i]==='>'){inTag=false;i++;}
+    else if(inTag&&(m=at(/([A-Za-z_:][\w:.-]*)(\s*=\s*)("[^"]*"|'[^']*')/y))){
+      spans.push([i,i+m[1].length,'xml-attr'],[i+m[0].length-m[3].length,i+m[0].length,'xml-value']);i+=m[0].length;
+    }else i++;
+  }
+  return {spans,state};
+}
+function xmlStates(lines){let st=0;return lines.map(l=>{const before=st;st=xmlScan(l,st).state;return before;});}
+/* text stays raw until here: syntax spans and change marks are merged in one pass */
+function render(text,spans,marks){
+  const cuts=new Set([0,text.length]);
+  for(const [a,b] of spans.concat(marks)){cuts.add(a);cuts.add(b);}
+  const p=[...cuts].sort((x,y)=>x-y); let out='',open=false;
+  for(let n=0;n+1<p.length;n++){
+    const a=p[n],b=p[n+1],hit=marks.some(([x,y])=>a>=x&&a<y),sp=spans.find(([x,y])=>a>=x&&a<y);
+    if(hit!==open){out+=hit?'<mark>':'</mark>';open=hit;}
+    out+=sp?'<span class="'+sp[2]+'">'+esc(text.slice(a,b))+'</span>':esc(text.slice(a,b));
+  }
+  return out+(open?'</mark>':'');
 }
 function sbsRow(side,i){
   const r=S.rows[i];
@@ -1196,17 +1222,18 @@ function sbsRow(side,i){
   if(idx<0) return '<div class="r blank"><span class="ln"></span><span class="tx"></span></div>';
   const text=side===0?S.A[idx]:S.B[idx];
   const isXml=S.format==='xml';
-  let cls='',html;
+  let cls='',marks=[];
   if(r.k===2||r.k===3) cls=r.k===2?'del':'add';
   else if(r.k===1) cls=side===0?'del':'add';
   const mov=r.k?(side===0?S.movA:S.movB).get(idx):undefined;
-  if(mov!==undefined) cls+=' mov';
-  if(r.k===1&&mov===undefined){
+  if(mov&&mov.sure) cls+=' mov';
+  if(r.k===1&&!(mov&&mov.sure)){
     let c=S.intra.get(i);
     if(c===undefined){c=intra(S.A[r.a],S.B[r.b]);S.intra.set(i,c);}
-    html=c?c[side]:esc(text);
-  }else html=esc(text);
-  if(isXml)html=xmlSyntaxHtml(html);
+    if(c)marks=c[side];
+  }
+  const spans=isXml?xmlScan(text,(side===0?S.stA:S.stB)[idx]).spans:[];
+  const html=render(text,spans,marks);
   return '<div class="r '+cls+(isXml?' xml':'')+'"><span class="ln">'+(idx+1)+'</span><span class="tx">'+html+((side?S.noB&&idx===S.B.length-1:S.noA&&idx===S.A.length-1)?'<span class="noeol"> \u2298 no newline at end</span>':'')+(mov===undefined?'':movTag(side?'from':'to',mov))+'</span></div>';
 }
 
@@ -1283,7 +1310,7 @@ function renderView(keepFolds){
   $('#hA').textContent=fmtN(S.A.length)+(S.format==='text'?' lines':' reformatted '+S.format.toUpperCase()+' lines');
   $('#hB').textContent=fmtN(S.B.length)+(S.format==='text'?' lines':' reformatted '+S.format.toUpperCase()+' lines');
   const nh=res.hunks.length/4;
-  $('#stats').innerHTML='<b>'+fmtN(nh)+'</b> '+(nh===1?'change':'changes')+', <span class="p">+'+fmtN(res.add)+'</span> <span class="m">&minus;'+fmtN(res.del)+'</span>, '+(S.movA.size?fmtN(S.movA.size)+' moved, ':'')+Math.round(S.ms)+' ms';
+  $('#stats').innerHTML='<b>'+fmtN(nh)+'</b> '+(nh===1?'change':'changes')+', <span class="p">+'+fmtN(res.add)+'</span> <span class="m">&minus;'+fmtN(res.del)+'</span>, '+moveStats()+Math.round(S.ms)+' ms';
   ['prev','next','copy','dl'].forEach(id=>$('#'+id).disabled=nh===0);
   if(nh===0){
     V=null; S.hunkRows=[];
@@ -1302,9 +1329,13 @@ function renderView(keepFolds){
     S.uni=u; S.hunkRows=u.starts;
     const L=u.lines, W=Math.ceil(106+(maxCols(L,l=>l.t)+26)*cw+28);
     mount([{row:i=>{
-      const l=L[i],isXml=S.format==='xml';let html=esc(l.t);if(isXml)html=xmlSyntaxHtml(html);
+      const l=L[i],isXml=S.format==='xml';let html=esc(l.t);
+      if(isXml&&(l.oldNo||l.newNo)){
+        const old=l.oldNo!=null, n=(old?l.oldNo:l.newNo)-1, src=(old?S.A:S.B)[n], k=l.t.length-src.length;
+        html=esc(l.t.slice(0,k))+render(src,xmlScan(src,(old?S.stA:S.stB)[n]).spans,[]);
+      }
       const to=l.c==='del'?S.movA.get(l.oldNo-1):undefined, from=l.c==='add'?S.movB.get(l.newNo-1):undefined;
-      const moved=to!==undefined||from!==undefined;
+      const moved=(to||from||{}).sure;
       if(to!==undefined)html+=movTag('to',to);
       if(from!==undefined)html+=movTag('from',from);
       const numbers=l.c==='ctx'||l.c==='del'||l.c==='add'
@@ -1314,6 +1345,10 @@ function renderView(keepFolds){
     },width:W}],L.length);
   }
   S.cur=-1; S.pin=null; trackCur(); updateNav();
+}
+function moveStats(){
+  let s=0,m=0; for(const v of S.movA.values()) v.sure?s++:m++;
+  return (s?fmtN(s)+' moved, ':'')+(m?fmtN(m)+' possibly moved, ':'');
 }
 function optsOn(){const o=readOpts();return o.ignoreCase||o.ignoreSpaceChange||o.ignoreAllSpace||o.ignoreTrailing;}
 
