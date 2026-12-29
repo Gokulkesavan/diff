@@ -1071,11 +1071,17 @@ async function run(){
   setBusy(true);
   try{
     let left,right,note='';
-    try{ const lines=s=>structuredLines(s,format).flatMap(l=>format==='text'?[l]:l.split(/\r\n?|\n/));
-      left=lines(a); right=lines(b); }
-    catch(e){
-      if(format!=='yaml')throw e;
-      note='Partial or invalid YAML, so both sides were compared as plain text ('+(e.reason||e.message)+').';
+    let side=S.fileA||'Original';
+    try{
+      const lines=s=>structuredLines(s,format).flatMap(l=>format==='text'?[l]:l.split(/\r\n?|\n/));
+      left=lines(a);
+      side=S.fileB||'Modified';
+      right=lines(b);
+    }catch(e){
+      if(format==='text')throw e;
+      const raw=String(e.reason||e.message||'syntax error').replace(/\s+/g,' ').trim();
+      const detail=raw.length>220?raw.slice(0,220)+'…':raw;
+      note='Partial or invalid '+format.toUpperCase()+' in '+side+', so both sides were compared as plain text ('+detail+').';
       format='text'; left=core.splitLines(a); right=core.splitLines(b);
     }
     const join=l=>l.map(x=>x+'\n').join('');
