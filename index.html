@@ -327,7 +327,7 @@ mark{background:var(--del-strong);color:inherit;border-radius:3px;padding:1px 0}
   <div class="opts" role="group" aria-label="Comparison options">
     <label>Format
       <select id="formatMode" title="Choose how the inputs are interpreted">
-        <option value="auto" selected>Auto</option><option value="text">Plain text</option>
+        <option value="text" selected>Plain text</option>
         <option value="json">JSON</option><option value="yaml">YAML</option><option value="xml">XML</option>
       </select>
     </label>
@@ -690,19 +690,6 @@ for(const [pane,area] of [['#paneA',ta],['#paneB',tb]]){
 $('#swap').addEventListener('click',()=>{const t=ta.value;ta.value=tb.value;tb.value=t;updateMeta();});
 
 /* ---------- structured document comparison ---------- */
-function detectFormat(a,b){
-  const v=[a,b].map(s=>String(s).replace(/^\uFEFF/,'').trim()).filter(Boolean);
-  const isXml=s=>{
-    const t=s.replace(/^<\?xml\b[\s\S]*?\?>\s*/i,'')
-             .replace(/^(?:<!--[\s\S]*?-->\s*)+/,'').trimStart();
-    return /^<\?xml\b/i.test(s)||/^<!DOCTYPE\b/i.test(t)||
-           /^<[A-Za-z_:][\w:.-]*(?=[\s\/>])/i.test(t);
-  };
-  if(v.length&&v.every(isXml))return 'xml';
-  if(v.length&&v.every(s=>/^[{[]/.test(s))){try{v.forEach(s=>JSON.parse(s));return 'json';}catch(e){}}
-  if(v.length&&v.every(s=>/^(?:---\s*$|[\w'"-][^\n]*:\s*(?:[^:]|$)|-\s+[^\n]+)/m.test(s)))return 'yaml';
-  return 'text';
-}
 function pointerPart(s){return String(s).replace(/~/g,'~0').replace(/\//g,'~1');}
 /* Render parsed JSON/YAML as a readable tree. Do not expose synthetic
    JSON-pointer-like paths as the comparison content: those are useful for
@@ -1048,8 +1035,7 @@ function showErr(msg){ const e=$('#err'); e.hidden=!msg; e.textContent=msg||''; 
 async function run(){
   showErr('');
   const a=ta.value,b=tb.value,opts=readOpts();
-  const selected=$('#formatMode').value;
-  const format=selected==='auto'?detectFormat(a,b):selected;
+  const format=$('#formatMode').value;
   setBusy(true);
   try{
     S.format=format;
