@@ -902,10 +902,32 @@ function yamlColon(s){
     else if(c==='"'||c==="'")q=c;else if(c==='['||c==='{')depth++;else if(c===']'||c==='}')depth--;else if(c===':'&&!depth&&(i===s.length-1||/\s/.test(s[i+1])))return i;}
   return -1;
 }
+/* YAML quoted scalars may span physical lines. Fold single line breaks to
+   spaces and retain paragraph breaks, then unescape YAML single quotes. */
+function foldYamlQuotedLines(value){
+  const parts=String(value).replace(/\r\n?/g,'\n').split('\n');
+  let out=parts.shift()||'',blankLines=0;
+  for(const part of parts){
+    if(!part.trim()){blankLines++;continue;}
+    out+=blankLines?('\n'.repeat(blankLines)):' ';
+    out+=part.trim();
+    blankLines=0;
+  }
+  if(blankLines)out+='\n'.repeat(blankLines);
+  return out;
+}
 function yamlScalar(raw){
   const s=raw.trim();if(!s)return null;
-  if(s[0]==='"'){try{return JSON.parse(s);}catch(e){throw new Error('Invalid YAML quoted string');}}
-  if(s[0]==="'"){if(!s.endsWith("'"))throw new Error('Unterminated YAML string');return s.slice(1,-1).replace(/''/g,"'");}
+  if(s[0]==='"'){
+    if(!s.endsWith('"'))throw new Error('Unterminated YAML double-quoted string');
+    const inner=s.slice(1,-1).replace(/\\\n[ \t]*/g,'');
+    try{return JSON.parse('"'+foldYamlQuotedLines(inner).replace(/\n/g,'\\n')+'"');}
+    catch(e){throw new Error('Invalid YAML quoted string: '+e.message);}
+  }
+  if(s[0]==="'"){
+    if(!s.endsWith("'"))throw new Error('Unterminated YAML single-quoted string');
+    return foldYamlQuotedLines(s.slice(1,-1).replace(/''/g,"'"));
+  }
   if(s==='null'||s==='~')return null;if(/^(true|false)$/i.test(s))return s.toLowerCase()==='true';
   if(/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(s))return Number(s);
   if(s[0]==='['&&s.endsWith(']'))return s.length===2?[]:splitFlow(s.slice(1,-1)).map(yamlScalar);
@@ -915,14 +937,77 @@ function yamlScalar(raw){
 }
 function parseYamlDocument(source,lineOffset=0){
   const raw=source.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').split('\n'),lines=[];
-  raw.forEach((line,i)=>{
-    if(!line.trim()||/^\s*(---|\.\.\.)\s*$/.test(line))return;
-    let q='',end=line.length;
-    for(let j=0;j<line.length;j++){const c=line[j];if(q){if(c===q&&line[j-1]!=='\\')q='';}else if(c==='"'||c==="'")q=c;else if(c==='#'&&(j===0||/\s/.test(line[j-1]))){end=j;break;}}
-    const s=line.slice(0,end).replace(/\s+$/,'');if(!s.trim())return;
-    const indent=s.match(/^ */)[0].length;if(s.slice(indent).includes('\t'))throw new Error('Tabs are not valid YAML indentation (line '+(i+1)+')');
-    lines.push({indent,text:s.slice(indent),line:i+1+lineOffset});
-  });
+  function quotedValueInfo(text){
+    let offset=0;
+    while(offset<text.length&&/\s/.test(text[offset]))offset++;
+    if(text.slice(offset,offset+2)==='- '){
+      offset+=2;
+      while(offset<text.length&&/\s/.test(text[offset]))offset++;
+    }
+    const colon=yamlColon(text.slice(offset));
+    if(colon>=0){
+      offset+=colon+1;
+      while(offset<text.length&&/\s/.test(text[offset]))offset++;
+    }
+    const quote=text[offset];
+    return quote==="'"||quote==='"'?{quote,offset}:null;
+  }
+  function quoteIsClosed(text,offset,quote){
+    for(let j=offset+1;j<text.length;j++){
+      const c=text[j];
+      if(quote==="'"&&c==="'"){
+        if(text[j+1]==="'"){j++;continue;}
+        return true;
+      }
+      if(quote==='"'&&c==='"'){
+        let slashes=0;
+        for(let k=j-1;k>offset&&text[k]==='\\';k--)slashes++;
+        if(slashes%2===0)return true;
+      }
+    }
+    return false;
+  }
+  function stripComment(text){
+    let q='',end=text.length;
+    for(let j=0;j<text.length;j++){
+      const c=text[j];
+      if(q==="'"&&c==="'"&&text[j+1]==="'"){j++;continue;}
+      if(q){
+        if(c===q){
+          let slashes=0;
+          for(let k=j-1;k>=0&&text[k]==='\\';k--)slashes++;
+          if(q==="'"||slashes%2===0)q='';
+        }
+      }else if(c==="'"||c==='"')q=c;
+      else if(c==='#'&&(j===0||/\s/.test(text[j-1]))){end=j;break;}
+    }
+    return text.slice(0,end).replace(/\s+$/,'');
+  }
+  for(let i=0;i<raw.length;i++){
+    const line=raw[i];
+    if(!line.trim()||/^\s*(---|\.\.\.)\s*$/.test(line))continue;
+    const indent=line.match(/^ */)[0].length;
+    if(line.slice(indent).includes('\t'))throw new Error('Tabs are not valid YAML indentation (line '+(i+1)+')');
+    let text=line.slice(indent);
+    const info=quotedValueInfo(text);
+    if(info&&!quoteIsClosed(text,info.offset,info.quote)){
+      let j=i+1;
+      while(j<raw.length&&!quoteIsClosed(text,info.offset,info.quote)){
+        const next=raw[j];
+        let continuation='';
+        if(next.trim()){
+          let remove=0;
+          while(remove<indent+2&&next[remove]===' ')remove++;
+          continuation=next.slice(remove);
+        }
+        text+='\n'+continuation;
+        j++;
+      }
+      i=j-1;
+    }
+    const cleaned=stripComment(text);
+    if(cleaned.trim())lines.push({indent,text:cleaned,line:i+1+lineOffset});
+  }
   if(!lines.length)return null;
   function block(pos,indent){
     const seq=lines[pos].text==='-'||lines[pos].text.startsWith('- '),value=seq?[]:{};
