@@ -272,6 +272,11 @@ main{flex:1;min-height:0;display:flex;flex-direction:column}
 .r .ln.empty{color:transparent}
 .r .tx{flex:none;padding:0 16px 0 12px}
 .noeol{color:var(--muted);font-style:italic}
+:root{--mov-bg:#fffbeb;--mov-gut:#fde68a}
+@media (prefers-color-scheme:dark){:root{--mov-bg:#2b2109;--mov-gut:#4a3a0c}}
+.r.del.mov,.r.add.mov{background:var(--mov-bg)}
+.r.del.mov .ln,.r.add.mov .ln{background:var(--mov-gut)}
+.movtag{color:var(--muted);font-style:italic;font-size:11.5px;margin-left:12px}
 .r.del{background:var(--del-bg)} .r.del .ln{background:var(--del-gut);color:var(--ink)}
 .r.add{background:var(--add-bg)} .r.add .ln{background:var(--add-gut);color:var(--ink)}
 .r.blank{
@@ -669,7 +674,7 @@ function diffLines(aText,bText,o){
 const $=s=>document.querySelector(s);
 const ROW=20, BUF=12;
 const coreSrc=document.getElementById('core').textContent;
-const core=new Function(coreSrc+';return{splitLines:splitLines,diffSeq:diffSeq,diffLines:diffLines};')();
+const core=new Function(coreSrc+';return{splitLines:splitLines,diffSeq:diffSeq,diffLines:diffLines,makeKey:makeKey};')();
 const glue='\nself.onmessage=function(e){var d=e.data,t=performance.now();var r=diffLines(d.a,d.b,d.opts);r.ms=performance.now()-t;self.postMessage(r,[r.hunks.buffer]);};';
 let workerURL=null;
 try{ workerURL=URL.createObjectURL(new Blob([coreSrc,glue],{type:'text/javascript'})); }catch(e){}
@@ -1001,6 +1006,7 @@ async function run(){
     S.format=format; S.A=left; S.B=right;
     S.noA=!!x&&!x.endsWith('\n'); S.noB=!!y&&!y.endsWith('\n');
     showErr(note);
+    S.res=res; findMoved(opts);
     S.res=res; S.expanded=new Set(); S.cur=-1; S.ms=res.ms;
     $('#inputs').hidden=true; $('#result').hidden=false; $('#editBtn').hidden=false;
     cw=measureChar();
@@ -1108,6 +1114,23 @@ $('#host').addEventListener('click',e=>{
   V.master.scrollTop=st;
 });
 
+/* ---------- moved lines: removed here, added elsewhere ---------- */
+function findMoved(opts){
+  const key=core.makeKey(opts), H=S.res.hunks, gone=new Map();
+  S.movA=new Map(); S.movB=new Map();
+  for(let h=0;h<H.length;h+=4) for(let i=H[h];i<H[h]+H[h+1];i++){
+    const k=key(S.A[i]);
+    if((k.match(/[\p{L}\p{N}]/gu)||[]).length<3) continue; /* skip blank lines, braces */
+    if(!gone.has(k)) gone.set(k,{at:[],next:0});
+    gone.get(k).at.push(i);
+  }
+  for(let h=0;h<H.length;h+=4) for(let j=H[h+2];j<H[h+2]+H[h+3];j++){
+    const q=gone.get(key(S.B[j]));
+    if(q&&q.next<q.at.length){ const i=q.at[q.next++]; S.movA.set(i,j); S.movB.set(j,i); }
+  }
+}
+const movTag=(word,i)=>'<span class="movtag">\u21c5 moved '+word+' line '+(i+1)+'</span>';
+
 /* ---------- side-by-side model ---------- */
 function buildSbs(ctx){
   const H=S.res.hunks,nA=S.A.length,nB=S.B.length;
@@ -1176,13 +1199,15 @@ function sbsRow(side,i){
   let cls='',html;
   if(r.k===2||r.k===3) cls=r.k===2?'del':'add';
   else if(r.k===1) cls=side===0?'del':'add';
-  if(r.k===1){
+  const mov=r.k?(side===0?S.movA:S.movB).get(idx):undefined;
+  if(mov!==undefined) cls+=' mov';
+  if(r.k===1&&mov===undefined){
     let c=S.intra.get(i);
     if(c===undefined){c=intra(S.A[r.a],S.B[r.b]);S.intra.set(i,c);}
     html=c?c[side]:esc(text);
   }else html=esc(text);
   if(isXml)html=xmlSyntaxHtml(html);
-  return '<div class="r '+cls+(isXml?' xml':'')+'"><span class="ln">'+(idx+1)+'</span><span class="tx">'+html+((side?S.noB&&idx===S.B.length-1:S.noA&&idx===S.A.length-1)?'<span class="noeol"> \u2298 no newline at end</span>':'')+'</span></div>';
+  return '<div class="r '+cls+(isXml?' xml':'')+'"><span class="ln">'+(idx+1)+'</span><span class="tx">'+html+((side?S.noB&&idx===S.B.length-1:S.noA&&idx===S.A.length-1)?'<span class="noeol"> \u2298 no newline at end</span>':'')+(mov===undefined?'':movTag(side?'from':'to',mov))+'</span></div>';
 }
 
 /* ---------- unified / normal text ---------- */
@@ -1258,7 +1283,7 @@ function renderView(keepFolds){
   $('#hA').textContent=fmtN(S.A.length)+(S.format==='text'?' lines':' reformatted '+S.format.toUpperCase()+' lines');
   $('#hB').textContent=fmtN(S.B.length)+(S.format==='text'?' lines':' reformatted '+S.format.toUpperCase()+' lines');
   const nh=res.hunks.length/4;
-  $('#stats').innerHTML='<b>'+fmtN(nh)+'</b> '+(nh===1?'change':'changes')+', <span class="p">+'+fmtN(res.add)+'</span> <span class="m">&minus;'+fmtN(res.del)+'</span>, '+Math.round(S.ms)+' ms';
+  $('#stats').innerHTML='<b>'+fmtN(nh)+'</b> '+(nh===1?'change':'changes')+', <span class="p">+'+fmtN(res.add)+'</span> <span class="m">&minus;'+fmtN(res.del)+'</span>, '+(S.movA.size?fmtN(S.movA.size)+' moved, ':'')+Math.round(S.ms)+' ms';
   ['prev','next','copy','dl'].forEach(id=>$('#'+id).disabled=nh===0);
   if(nh===0){
     V=null; S.hunkRows=[];
@@ -1270,18 +1295,22 @@ function renderView(keepFolds){
   if(S.view==='sbs'){
     buildSbs(ctx);
     const cols=Math.max(maxCols(S.A),maxCols(S.B));
-    const W=Math.ceil(56+10+cols*cw+28);
+    const W=Math.ceil(56+10+(cols+26)*cw+28);
     mount([{row:i=>sbsRow(0,i),width:W},{row:i=>sbsRow(1,i),width:W}],S.rows.length);
   }else{
     const u=S.view==='uni'?buildUnified(ctx):buildNormal();
     S.uni=u; S.hunkRows=u.starts;
-    const L=u.lines, W=Math.ceil(106+maxCols(L,l=>l.t)*cw+28);
+    const L=u.lines, W=Math.ceil(106+(maxCols(L,l=>l.t)+26)*cw+28);
     mount([{row:i=>{
       const l=L[i],isXml=S.format==='xml';let html=esc(l.t);if(isXml)html=xmlSyntaxHtml(html);
+      const to=l.c==='del'?S.movA.get(l.oldNo-1):undefined, from=l.c==='add'?S.movB.get(l.newNo-1):undefined;
+      const moved=to!==undefined||from!==undefined;
+      if(to!==undefined)html+=movTag('to',to);
+      if(from!==undefined)html+=movTag('from',from);
       const numbers=l.c==='ctx'||l.c==='del'||l.c==='add'
         ?'<span class="ln old">'+(l.oldNo??'')+'</span><span class="ln new">'+(l.newNo??'')+'</span>'
         :'';
-      return '<div class="r '+l.c+(isXml?' xml':'')+'">'+numbers+'<span class="tx">'+html+'</span></div>';
+      return '<div class="r '+l.c+(moved?' mov':'')+(isXml?' xml':'')+'">'+numbers+'<span class="tx">'+html+'</span></div>';
     },width:W}],L.length);
   }
   S.cur=-1; S.pin=null; trackCur(); updateNav();
